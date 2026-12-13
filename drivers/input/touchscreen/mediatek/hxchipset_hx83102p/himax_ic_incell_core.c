@@ -3887,6 +3887,15 @@ int hx_0f_op_file_dirly(char *file_name)
 #endif
 	}
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	if (cmpxchg(&g_f_0f_updat, 0, 1) != 0) {
+		if (ret >= 0)
+			release_firmware(fw_entry);
+		err = -EBUSY;
+		goto END;
+	}
+	himax_int_enable(0);
+#else
 	himax_int_enable(0);
 
 	if (g_f_0f_updat == 1) {
@@ -3897,12 +3906,17 @@ int hx_0f_op_file_dirly(char *file_name)
 		I("%s:Entering Update Flow!\n", __func__);
 		g_f_0f_updat = 1;
 	}
+#endif
 
 	g_core_fp.fp_firmware_update_0f(fw_entry);
 	if (ret >= 0)
 		release_firmware(fw_entry);
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	smp_store_release(&g_f_0f_updat, 0);
+#else
 	g_f_0f_updat = 0;
+#endif
 END:
 	I("%s, END\n", __func__);
 	return err;
@@ -3929,6 +3943,15 @@ int himax_mcu_0f_operation_dirly(void)
 #endif
 	}
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	if (cmpxchg(&g_f_0f_updat, 0, 1) != 0) {
+		if (ret >= 0)
+			release_firmware(fw_entry);
+		err = -EBUSY;
+		goto END;
+	}
+	himax_int_enable(0);
+#else
 	himax_int_enable(0);
 
 	if (g_f_0f_updat == 1) {
@@ -3939,12 +3962,17 @@ int himax_mcu_0f_operation_dirly(void)
 		I("%s:Entering Update Flow!\n", __func__);
 		g_f_0f_updat = 1;
 	}
+#endif
 
 	g_core_fp.fp_firmware_update_0f(fw_entry);
 	if (ret >= 0)
 		release_firmware(fw_entry);
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	smp_store_release(&g_f_0f_updat, 0);
+#else
 	g_f_0f_updat = 0;
+#endif
 END:
 	I("%s, END\n", __func__);
 	return err;
@@ -3971,6 +3999,13 @@ void himax_mcu_0f_operation(struct work_struct *work)
 #endif
 	}
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	if (cmpxchg(&g_f_0f_updat, 0, 1) != 0) {
+		if (err >= 0)
+			release_firmware(fw_entry);
+		goto END;
+	}
+#else
 	if (g_f_0f_updat == 1) {
 		I("%s:[Warning]Other thread is updating now!\n", __func__);
 		goto END;
@@ -3978,6 +4013,7 @@ void himax_mcu_0f_operation(struct work_struct *work)
 		I("%s:Entering Update Flow!\n", __func__);
 		g_f_0f_updat = 1;
 	}
+#endif
 
 	himax_int_enable(0);
 
@@ -3995,7 +4031,11 @@ void himax_mcu_0f_operation(struct work_struct *work)
 	I("%s:End\n", __func__);
 	himax_int_enable(1);
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	smp_store_release(&g_f_0f_updat, 0);
+#else
 	g_f_0f_updat = 0;
+#endif
 END:
 	I("%s, END\n", __func__);
 }

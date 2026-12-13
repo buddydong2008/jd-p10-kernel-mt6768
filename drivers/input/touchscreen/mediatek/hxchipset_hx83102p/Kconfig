@@ -176,3 +176,11 @@ config JD_P10_HX_FAST_INIT
 	  For the JD P10 SPI/BOE panel only. Check the firmware handshake,
 	  wait for the first LCM init table, then register input before IRQ.
 	  If the panel signal is absent, retain the long diagnostic sampler.
+
+config JD_P10_HX_CHECKED_RESUME
+	bool "JD P10 HX83102E: check normal wake before rearming touch IRQ"
+	depends on JD_P10_HX_FAST_INIT
+	help
+	  Test separately after fast boot has been verified. Serialize normal
+	  IRQ-mode wake with other zero-flash transfers. A failed wake leaves
+	  touch suspended for the next screen cycle. Not for gesture mode.

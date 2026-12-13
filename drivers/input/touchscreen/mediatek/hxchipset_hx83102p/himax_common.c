@@ -3470,6 +3470,58 @@ END:
 	return 0;
 }
 
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+/* Called on MTK's resume worker, never the IRQ thread. No extra reset or
+ * transfer on error. Leave a failed wake retryable on the next unblank.
+ */
+static int jd_p10_resume_irq(struct himax_ts_data *ts)
+{
+	const struct firmware *fw = NULL;
+	int ret;
+
+	if (cmpxchg(&g_f_0f_updat, 0, 1) != 0)
+		return -EBUSY;
+
+	himax_int_enable(0);
+	synchronize_irq(ts->hx_irq);
+	himax_report_all_leave_event(ts);
+	ts->jd_reload_ok = false;
+
+	if (!g_core_fp.fp_firmware_update_0f || !g_core_fp.fp_power_on_init) {
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = request_firmware(&fw, BOOT_UPGRADE_FWNAME, ts->dev);
+	if (ret < 0) {
+#ifdef __EMBEDDED_FW__
+		fw = &g_embedded_fw;
+#else
+		goto out;
+#endif
+	}
+	if (g_core_fp.fp_ic_reset)
+		g_core_fp.fp_ic_reset(false, false);
+	g_core_fp.fp_firmware_update_0f(fw);
+	if (ret >= 0)
+		release_firmware(fw);
+	g_core_fp.fp_power_on_init();
+	if (!ts->jd_reload_ok) {
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+	if (g_core_fp.fp_resume_ic_action)
+		g_core_fp.fp_resume_ic_action();
+	ret = 0;
+out:
+	ts->suspended = ret != 0;
+	atomic_set(&ts->suspend_mode, ts->suspended);
+	if (!ret)
+		himax_int_enable(1);
+	smp_store_release(&g_f_0f_updat, 0);
+	return ret;
+}
+#endif
+
 int himax_chip_common_resume(struct himax_ts_data *ts)
 {
 	jd_k42_pin(1);
@@ -3496,6 +3548,21 @@ int himax_chip_common_resume(struct himax_ts_data *ts)
 	if (ts->pdata)
 		if (ts->pdata->powerOff3V3 && ts->pdata->power)
 			ts->pdata->power(1);
+#ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
+	if (ts->use_irq && !ts->SMWP_enable && !ts->in_self_test) {
+		result = jd_p10_resume_irq(ts);
+		if (result) {
+			ts->suspended = true;
+			atomic_set(&ts->suspend_mode, 1);
+			pr_err("JD_HX wake failed ret=%d, next unblank retries\n",
+			       result);
+		} else {
+			pr_info("JD_HX wake verified irq=%d enabled=%d\n",
+				ts->hx_irq, ts->irq_enabled);
+		}
+		return result;
+	}
+#endif
 #if defined(HX_RST_PIN_FUNC) && defined(HX_RESUME_HW_RESET)
 	if (g_core_fp.fp_ic_reset != NULL)
 		g_core_fp.fp_ic_reset(false, false);
