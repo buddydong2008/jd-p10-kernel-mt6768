@@ -8,3 +8,13 @@ source "drivers/misc/mediatek/sensors-1.0/step_counter/Kconfig"
 source "drivers/misc/mediatek/sensors-1.0/situation/Kconfig"
 source "drivers/misc/mediatek/sensors-1.0/sensorHub/Kconfig"
 source "drivers/misc/mediatek/sensors-1.0/sensorfusion/Kconfig"
+
+config JD_P10_SENSOR_ID
+	bool "JD P10 one-shot sensor identity diagnostics"
+	depends on MACH_MT6768 && I2C=y && OF && MTK_SENSOR_SUPPORT=n
+	depends on MTK_SENSOR_ARCHITECTURE = "1.0"
+	default n
+	help
+	  For a JD P10 engineering build only. Read ID registers on
+	  unbound sensor nodes. This does not provide sensor events.
+	  Do not enable alongside functional drivers.

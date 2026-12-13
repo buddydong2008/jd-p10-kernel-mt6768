@@ -21,3 +21,5 @@ obj-$(CONFIG_CUSTOM_KERNEL_SENSOR_FUSION) += sensorfusion/
 else
 obj-y += dummy.o
 endif
+
+obj-$(CONFIG_JD_P10_SENSOR_ID) += jd_p10_sensor_id.o

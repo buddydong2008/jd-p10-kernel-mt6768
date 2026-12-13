@@ -18,6 +18,8 @@ KBUILD_MODPOST_FAIL_ON_WARNINGS := y
 ###############################################################################
 ccflags-y += -Wall
 ccflags-y += -Werror
+# GCC 9+ checks init_module/cleanup_module aliases on this 4.19 tree.
+CFLAGS_connfem_module.o += $(call cc-option,-Wno-error=missing-attributes)
 
 
 ###############################################################################

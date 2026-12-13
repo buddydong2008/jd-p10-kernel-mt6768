@@ -512,3 +512,13 @@ source "drivers/misc/mediatek/ext_gic/Kconfig"
 source "drivers/misc/mediatek/cirq/Kconfig"
 source "drivers/misc/mediatek/timer/Kconfig"
 endmenu # Misc
+
+config JD_P10_WMT_MODULE_EMI
+	bool "JD P10: use same-build WMT module as the EMI provider"
+	depends on MACH_MT6768 && MTK_COMBO && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MODULES && !MTK_EXTRA_CONN_DRV_BUILD_IN
+	default n
+	help
+	  For the JD P10 Android experiment with same-build wmt_drv.ko.
+	  Omit the two fallback EMI exports in jd_shims.c. Verify WMT
+	  exports both before using any dependent modules.

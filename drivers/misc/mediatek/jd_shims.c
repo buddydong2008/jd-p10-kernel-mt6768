@@ -91,11 +91,13 @@ int aee_kernel_warning_api_func(void *a, int b, void *c, void *d)
 }
 EXPORT_SYMBOL(aee_kernel_warning_api_func);
 
+#ifndef CONFIG_JD_P10_WMT_MODULE_EMI
 /* ---- EMI globals expected by wlan_drv_gen4m ---- */
 unsigned long gConEmiPhyBase;
 EXPORT_SYMBOL(gConEmiPhyBase);
 unsigned int gConEmiSize;
 EXPORT_SYMBOL(gConEmiSize);
+#endif
 
 /* ---- MTK PPM hook (CONFIG_MTK_PPM is off) ---- */
 int update_userlimit_cpu_freq(int kicker, int num_cluster, void *limit)

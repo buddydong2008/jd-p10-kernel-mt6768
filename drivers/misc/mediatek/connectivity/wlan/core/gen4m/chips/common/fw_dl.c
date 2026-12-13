@@ -2034,7 +2034,7 @@ uint32_t wlanGetHarvardTailerInfo(IN struct ADAPTER
 		       prTailers[u4SecIdx].feature_set);
 
 		kalMemZero(aucBuf, 32);
-		kalStrnCpy(aucBuf, prTailers[u4SecIdx].ram_version,
+		kalMemCopy(aucBuf, prTailers[u4SecIdx].ram_version,
 			   sizeof(prTailers[u4SecIdx].ram_version));
 		DBGLOG(INIT, INFO, "date[%s] version[%s]\n",
 		       prTailers[u4SecIdx].ram_built_date, aucBuf);
@@ -2063,7 +2063,7 @@ uint32_t wlanGetConnacTailerInfo(IN struct WIFI_VER_INFO *prVerInfo,
 		   sizeof(struct TAILER_COMMON_FORMAT_T));
 
 	kalMemZero(aucBuf, 32);
-	kalStrnCpy(aucBuf, prComTailer->aucRamVersion,
+	kalMemCopy(aucBuf, prComTailer->aucRamVersion,
 		   sizeof(prComTailer->aucRamVersion));
 
 	/* Dump image information */

@@ -11,7 +11,9 @@
 struct alsps_context *alsps_context_obj /* = NULL*/;
 struct platform_device *pltfm_dev;
 int last_als_report_data = -1;
+#ifdef CONFIG_NANOHUB
 static int g_screen_info;
+#endif
 /* AAL default delay timer(nano seconds)*/
 #define AAL_DELAY 200000000
 
@@ -95,7 +97,7 @@ int als_flush_report(void)
 	return err;
 }
 
-int rgbw_data_report_t(int *value, int64_t time_stamp)
+int rgbw_data_report_t(int value[4], int64_t time_stamp)
 {
 	int err = 0;
 	struct alsps_context *cxt = alsps_context_obj;
@@ -113,7 +115,7 @@ int rgbw_data_report_t(int *value, int64_t time_stamp)
 	err = sensor_input_event(cxt->als_mdev.minor, &event);
 	return err;
 }
-int rgbw_data_report(int *value)
+int rgbw_data_report(int value[4])
 {
 	return rgbw_data_report_t(value, 0);
 }
@@ -1008,6 +1010,7 @@ int ps_report_interrupt_data(int value)
 	return 0;
 }
 
+#ifdef CONFIG_NANOHUB
  //new add by zch for get lcm info
 static ssize_t screen_info_store(struct device *dev,
 			       struct device_attribute *attr, const char *buf,
@@ -1045,6 +1048,7 @@ static int __init early_lcm_name(char *p)
     return 0;
 }
 early_param("LCM_name", early_lcm_name);
+#endif
 
 
 
@@ -1064,6 +1068,7 @@ static ssize_t pscali_sec_store(struct device *dev,
     return count;
      }
 
+#ifdef CONFIG_NANOHUB
  static ssize_t update_cali_data_store(struct device *dev,
 			       struct device_attribute *attr, const char *buf,
 			       size_t count)
@@ -1081,6 +1086,7 @@ static ssize_t pscali_sec_store(struct device *dev,
     printk("zch---update_cali_data_store send new CT =%d\n ", data);
     return count;
      }
+#endif
 
 //end
 
@@ -1099,8 +1105,10 @@ DEVICE_ATTR_RW(psflush);
 DEVICE_ATTR_RO(psdevnum);
 DEVICE_ATTR_WO(pscali);
 DEVICE_ATTR_WO(pscali_sec);
+#ifdef CONFIG_NANOHUB
 DEVICE_ATTR_WO(update_cali_data);
 DEVICE_ATTR_RW(screen_info);
+#endif
 
 static struct attribute *als_attributes[] = {
 	&dev_attr_alsactive.attr,
@@ -1108,7 +1116,9 @@ static struct attribute *als_attributes[] = {
 	&dev_attr_alsflush.attr,
 	&dev_attr_alsdevnum.attr,
 	&dev_attr_alscali.attr,
+#ifdef CONFIG_NANOHUB
 	&dev_attr_screen_info.attr,
+#endif
 	NULL
 };
 
@@ -1119,7 +1129,9 @@ static struct attribute *ps_attributes[] = {
 	&dev_attr_psdevnum.attr,
 	&dev_attr_pscali.attr,
 	&dev_attr_pscali_sec.attr,  //new add
+#ifdef CONFIG_NANOHUB
 	&dev_attr_update_cali_data.attr, //new add
+#endif
 	NULL
 };
 
