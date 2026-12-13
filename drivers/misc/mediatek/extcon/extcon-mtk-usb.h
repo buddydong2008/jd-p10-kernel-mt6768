@@ -20,6 +20,10 @@ struct mtk_extcon_info {
 	struct power_supply *usb_psy;
 	struct notifier_block psy_nb;
 	struct delayed_work wq_detcable;
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	int jd_sample;
+	struct delayed_work jd_work;
+#endif
 #ifdef CONFIG_TCPC_CLASS
 	struct tcpc_device *tcpc_dev;
 	struct notifier_block tcpc_nb;

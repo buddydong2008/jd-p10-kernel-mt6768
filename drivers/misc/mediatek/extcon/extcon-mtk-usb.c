@@ -22,6 +22,10 @@
 
 #include "extcon-mtk-usb.h"
 
+#ifdef CONFIG_JD_P10_USB_CHRDET
+#include <mt-plat/upmu_common.h>
+#endif
+
 #ifdef CONFIG_TCPC_CLASS
 #include "tcpm.h"
 #endif
@@ -569,6 +573,60 @@ EXPORT_SYMBOL_GPL(mt_usb_disconnect_v1);
 	extern bool mtk_mt_pmic_get_vcdt(void);
 #endif
 
+#ifdef CONFIG_JD_P10_USB_CHRDET
+/*
+ * The K105 charger waits for a missing TCPC. Sample CHRDET directly,
+ * without taking the PMIC IRQ from the charger or programming the port.
+ * Only act on a stable edge. Leave explicit role writes alone between
+ * edges so a recovery ramdisk can still cycle the link.
+ */
+static void jd_p10_detect(struct work_struct *work)
+{
+	struct mtk_extcon_info *extcon =
+		container_of(to_delayed_work(work), struct mtk_extcon_info,
+			     jd_work);
+	unsigned int present = 0, delay_ms = 250, new_dr;
+	enum usb_role role;
+	int ret;
+
+	ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
+				  PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
+	if (ret) {
+		extcon->jd_sample = -1;
+		dev_warn_ratelimited(extcon->dev, "JD_USB CHRDET read %d\n", ret);
+		goto rearm;
+	}
+	if (extcon->jd_sample != (int)present) {
+		extcon->jd_sample = present;
+		delay_ms = 40;
+		goto rearm;
+	}
+
+	new_dr = present ? DUAL_PROP_DR_DEVICE : DUAL_PROP_DR_NONE;
+	if (extcon->c_role == new_dr)
+		goto rearm;
+
+	role = present ? USB_ROLE_DEVICE : USB_ROLE_NONE;
+	ret = usb_role_switch_set_role(extcon->role_sw, role);
+	if (ret) {
+		dev_warn_ratelimited(extcon->dev, "JD_USB switch %d\n", ret);
+		goto rearm;
+	}
+	ret = extcon_set_state_sync(extcon->edev, EXTCON_USB, present);
+	if (ret) {
+		extcon->c_role = UINT_MAX;
+		dev_warn_ratelimited(extcon->dev, "JD_USB extcon %d\n", ret);
+		goto rearm;
+	}
+	extcon->c_role = new_dr;
+	dev_info(extcon->dev, "JD_USB CHRDET=%u requested=%s\n",
+		 present, present ? "device" : "none");
+rearm:
+	queue_delayed_work(system_freezable_wq, &extcon->jd_work,
+			   msecs_to_jiffies(delay_ms));
+}
+#endif
+
 static int mtk_usb_extcon_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -607,6 +665,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	}
 
 	conn_pdev = of_find_device_by_node(conn_np);
+	of_node_put(conn_np);
 	if (!conn_pdev) {
 		dev_info(dev, "failed to get dev-conn pdev\n");
 		return -EINVAL;
@@ -614,15 +673,32 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 
 	extcon->dev_conn.endpoint[0] = kasprintf(GFP_KERNEL,
 				"%s-role-switch", dev_name(&conn_pdev->dev));
+	put_device(&conn_pdev->dev);
+	if (!extcon->dev_conn.endpoint[0])
+		return -ENOMEM;
 	extcon->dev_conn.endpoint[1] = dev_name(extcon->dev);
 	extcon->dev_conn.id = "usb-role-switch";
 	device_connection_add(&extcon->dev_conn);
 
 	extcon->role_sw = usb_role_switch_get(extcon->dev);
-	if (IS_ERR(extcon->role_sw)) {
+	if (IS_ERR(extcon->role_sw) ||
+	    (IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) && !extcon->role_sw)) {
 		dev_err(dev, "failed to get usb role\n");
-		return PTR_ERR(extcon->role_sw);
+		device_connection_remove(&extcon->dev_conn);
+		kfree(extcon->dev_conn.endpoint[0]);
+		return extcon->role_sw ? PTR_ERR(extcon->role_sw) : -EPROBE_DEFER;
 	}
+
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	/* Single owner. Do not register competing ID/PSY/TCPC callbacks. */
+	extcon->jd_sample = -1;
+	extcon->c_role = UINT_MAX;
+	INIT_DELAYED_WORK(&extcon->jd_work, jd_p10_detect);
+	platform_set_drvdata(pdev, extcon);
+	dev_info(dev, "JD_USB MT6358 peripheral detection active\n");
+	queue_delayed_work(system_freezable_wq, &extcon->jd_work, 0);
+	return 0;
+#endif
 
 	/* vbus */
 	extcon->vbus = devm_regulator_get(dev, "vbus");
@@ -697,8 +773,14 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	cancel_delayed_work_sync(&extcon->jd_work);
+	usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
+	usb_role_switch_put(extcon->role_sw);
+#endif
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
+	kfree(extcon->dev_conn.endpoint[0]);
 
 	return 0;
 }
@@ -707,6 +789,10 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	cancel_delayed_work_sync(&extcon->jd_work);
+	return;
+#endif
 	if (extcon->c_role == DUAL_PROP_DR_HOST) {
 		dev_info(extcon->dev, "set host vbus off when shutdown\n");
 		mtk_usb_extcon_set_vbus(extcon, false);
