@@ -235,6 +235,17 @@ config CHARGER_SGM41511
 	  and config MTK_SWCHR_SUPPORT
 	  Set to Yes if SGM41511 is used.
 
+config CHARGER_SGM415XX
+	bool "JD P10 SGM4154x primary charger (read-only diagnostics)"
+	depends on JD_P10_USB_CHRDET && MTK_CHARGER=y && I2C=y && OF_GPIO
+	depends on !MTK_EXTERNAL_CHARGER_TYPE_DETECT && !CHARGER_SGM41516D
+	depends on !CHARGER_SGM41511
+	help
+	  Only for bench testing the JD P10 primary on the K106 USB path.
+	  Expose status, programmed limits and passive port classification.
+	  No charge control, thermal policy, watchdog, OTG or DP/DM writes.
+	  Do not use as the charge controller in a production build.
+
 config LOAD_SWITCH_RT9750
 	bool "Load Switch Driver for Richtek RT9750"
 	depends on MTK_CHARGER

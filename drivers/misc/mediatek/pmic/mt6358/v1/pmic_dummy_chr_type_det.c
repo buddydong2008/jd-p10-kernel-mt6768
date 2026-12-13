@@ -99,7 +99,28 @@ static int chrdet_inform_psy_changed(enum charger_type chg_type,
 
 int hw_charging_get_charger_type(void)
 {
-#if !defined(CONFIG_CHARGER_SGM41516D)
+#if defined(CONFIG_CHARGER_SGM415XX)
+	struct charger_device *primary;
+	int type;
+
+	/* P0: a fresh lookup also works after a deferred I2C probe. */
+	primary = get_charger_by_name("primary_chg");
+	if (!primary)
+		return CHARGER_UNKNOWN;
+	mutex_lock(&primary->ops_lock);
+	type = charger_dev_get_ext_chgtyp(primary);
+	mutex_unlock(&primary->ops_lock);
+	put_device(&primary->dev);
+
+	switch (type) {
+	case STANDARD_HOST:
+	case CHARGING_HOST:
+	case STANDARD_CHARGER:
+		return type;
+	default:
+		return CHARGER_UNKNOWN;
+	}
+#elif !defined(CONFIG_CHARGER_SGM41516D)
 	return STANDARD_HOST;
 #else
 	enum charger_type chr_type;
@@ -139,6 +160,10 @@ void __attribute__((weak)) mtk_pmic_enable_chr_type_det(bool en)
 
 void do_charger_detect(void)
 {
+#ifdef CONFIG_CHARGER_SGM415XX
+	/* No cached MTK supply or IRQ producer in passive mode. */
+	return;
+#endif
 	if (!mt_usb_is_device()) {
 		g_chr_type = CHARGER_UNKNOWN;
 		pr_debug("charger type: UNKNOWN, Now is usb host mode. Skip detection!!!\n");
@@ -205,6 +230,15 @@ static void do_charger_detection_work(struct work_struct *data)
 
 static int __init pmic_chrdet_init(void)
 {
+#ifdef CONFIG_CHARGER_SGM415XX
+	/*
+	 * The K106 worker owns USB. The MTK "charger" supply can disappear
+	 * on TCPC defer, and writing CHARGE_TYPE also controls MUSB.
+	 * Query via the SGM supply instead of installing a second producer.
+	 */
+	pr_info("JD P10 P0: passive charger detection, K106 owns USB\n");
+	return 0;
+#endif
 	mutex_init(&chrdet_lock);
 	chrdet_psy = power_supply_get_by_name("charger");
 	if (!chrdet_psy) {

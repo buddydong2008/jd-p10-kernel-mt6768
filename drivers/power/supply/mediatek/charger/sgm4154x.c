@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * JD P10 P0: observe the primary charger without changing bootloader
+ * settings or claiming the charge-enable line. No charge policy here.
+ */
+#include <linux/i2c.h>
+#include <linux/interrupt.h>
+#include <linux/module.h>
+#include <linux/of_gpio.h>
+#include <linux/power_supply.h>
+
+#include <mt-plat/v1/charger_class.h>
+#include <mt-plat/v1/charger_type.h>
+
+/* Built in together with the MT6358 dummy detector on this board. */
+extern int hw_charging_get_charger_type(void);
+
+#define SGM_IIN		0x00
+#define SGM_CTRL	0x01
+#define SGM_ICHG	0x02
+#define SGM_TIMER	0x05
+#define SGM_STATUS	0x08
+#define SGM_VBUS	0x0a
+#define SGM_ID		0x0b
+#define SGM_PG		BIT(2)
+#define SGM_VBUS_GD	BIT(7)
+
+struct sgm4154x {
+	struct i2c_client *client;
+	struct power_supply *psy;
+	struct charger_device *chg;
+};
+
+static bool sgm_supported(u8 id)
+{
+	/* PN=1 is shared by A and D. The alias below is the OEM name. */
+	return (id & 0x78) == 0x08;
+}
+
+/* SGM41513A/D Table 10. Programmed current, not battery telemetry. */
+static int sgm_ichg_ua(u8 reg)
+{
+	unsigned int n = reg & 0x3f;
+
+	if (n <= 8)
+		return 5000 * n;
+	if (n <= 15)
+		return 40000 + 10000 * (n - 8);
+	if (n <= 23)
+		return 110000 + 20000 * (n - 15);
+	if (n <= 32)
+		return 270000 + 30000 * (n - 23);
+	if (n <= 48)
+		return 540000 + 60000 * (n - 32);
+	if (n <= 60)
+		return 1500000 + 120000 * (n - 48);
+	return 3000000;
+}
+
+static int sgm_iin_ua(u8 reg)
+{
+	return ((reg & 0x1f) + 1) * 100000;
+}
+
+static bool sgm_sink(u8 status)
+{
+	return (status & SGM_PG) && (status >> 5) != 7;
+}
+
+static int sgm_source(u8 status)
+{
+	if (!sgm_sink(status))
+		return CHARGER_UNKNOWN;
+
+	switch (status >> 5) {
+	case 1:
+		return STANDARD_HOST;
+	case 2:
+		return CHARGING_HOST;
+	case 3:
+		return STANDARD_CHARGER;
+	default:
+		return CHARGER_UNKNOWN;
+	}
+}
+
+static int sgm_usb_type(int type)
+{
+	switch (type) {
+	case STANDARD_HOST:
+		return POWER_SUPPLY_USB_TYPE_SDP;
+	case CHARGING_HOST:
+		return POWER_SUPPLY_USB_TYPE_CDP;
+	case STANDARD_CHARGER:
+		return POWER_SUPPLY_USB_TYPE_DCP;
+	default:
+		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	}
+}
+
+static int sgm_phase(u8 status)
+{
+	return sgm_sink(status) ? (status >> 3) & 3 : 0;
+}
+
+static int sgm_read(struct sgm4154x *sgm, u8 reg)
+{
+	int ret = i2c_smbus_read_byte_data(sgm->client, reg);
+
+	if (ret < 0)
+		dev_err_ratelimited(&sgm->client->dev,
+				    "read %02x failed: %d\n", reg, ret);
+	return ret;
+}
+
+static int sgm_enabled(struct charger_device *chg, bool *en)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_CTRL);
+
+	if (reg < 0)
+		return reg;
+	*en = !!(reg & BIT(4));
+	return 0;
+}
+
+static int sgm_timer(struct charger_device *chg, bool *en)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_TIMER);
+
+	if (reg < 0)
+		return reg;
+	*en = !!(reg & BIT(3));
+	return 0;
+}
+
+static int sgm_current(struct charger_device *chg, u32 *ua)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_ICHG);
+
+	if (reg < 0)
+		return reg;
+	*ua = sgm_ichg_ua(reg);
+	return 0;
+}
+
+static int sgm_input(struct charger_device *chg, u32 *ua)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_IIN);
+
+	if (reg < 0)
+		return reg;
+	*ua = sgm_iin_ua(reg);
+	return 0;
+}
+
+static int sgm_done(struct charger_device *chg, bool *done)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_STATUS);
+
+	if (reg < 0)
+		return reg;
+	*done = sgm_phase(reg) == 3;
+	return 0;
+}
+
+static int sgm_ext_type(struct charger_device *chg)
+{
+	int reg = sgm_read(charger_get_data(chg), SGM_STATUS);
+
+	return reg < 0 ? reg : sgm_source(reg);
+}
+
+static const struct charger_ops sgm_ops = {
+	.is_enabled = sgm_enabled,
+	.is_safety_timer_enabled = sgm_timer,
+	.get_charging_current = sgm_current,
+	.get_input_current = sgm_input,
+	.is_charging_done = sgm_done,
+	.get_ext_chgtyp = sgm_ext_type,
+};
+
+static const struct charger_properties sgm_props = {
+	.alias_name = "sgm41513A",
+};
+
+static enum power_supply_usb_type sgm_usb_types[] = {
+	POWER_SUPPLY_USB_TYPE_UNKNOWN, POWER_SUPPLY_USB_TYPE_SDP,
+	POWER_SUPPLY_USB_TYPE_CDP, POWER_SUPPLY_USB_TYPE_DCP,
+};
+
+static enum power_supply_property sgm_properties[] = {
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+};
+
+static int sgm_get_property(struct power_supply *psy,
+			    enum power_supply_property prop,
+			    union power_supply_propval *val)
+{
+	struct sgm4154x *sgm = power_supply_get_drvdata(psy);
+	int reg, phase;
+
+	switch (prop) {
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		val->strval = sgm_props.alias_name;
+		return 0;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		/* Exercise the PMIC -> primary_chg -> get_ext_chgtyp path. */
+		val->intval = sgm_usb_type(hw_charging_get_charger_type());
+		return 0;
+	case POWER_SUPPLY_PROP_PRESENT:
+		reg = sgm_read(sgm, SGM_VBUS);
+		if (reg < 0)
+			return reg;
+		val->intval = !!(reg & SGM_VBUS_GD);
+		return 0;
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		if (prop == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT) {
+			reg = sgm_read(sgm, SGM_IIN);
+			if (reg >= 0)
+				val->intval = sgm_iin_ua(reg);
+		} else {
+			reg = sgm_read(sgm, SGM_ICHG);
+			if (reg >= 0)
+				val->intval = sgm_ichg_ua(reg);
+		}
+		return reg < 0 ? reg : 0;
+	case POWER_SUPPLY_PROP_ONLINE:
+	case POWER_SUPPLY_PROP_STATUS:
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		reg = sgm_read(sgm, SGM_STATUS);
+		if (reg < 0)
+			return reg;
+		phase = sgm_phase(reg);
+		if (prop == POWER_SUPPLY_PROP_ONLINE)
+			val->intval = sgm_sink(reg);
+		else if (prop == POWER_SUPPLY_PROP_CHARGE_TYPE)
+			val->intval = phase == 1 ? POWER_SUPPLY_CHARGE_TYPE_TRICKLE :
+				phase == 2 ? POWER_SUPPLY_CHARGE_TYPE_FAST :
+				POWER_SUPPLY_CHARGE_TYPE_NONE;
+		else
+			val->intval = phase == 3 ? POWER_SUPPLY_STATUS_FULL :
+				phase ? POWER_SUPPLY_STATUS_CHARGING :
+				POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct power_supply_desc sgm_desc = {
+	.name = "sgm4154x-charger",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = sgm_properties,
+	.num_properties = ARRAY_SIZE(sgm_properties),
+	.usb_types = sgm_usb_types,
+	.num_usb_types = ARRAY_SIZE(sgm_usb_types),
+	.get_property = sgm_get_property,
+};
+
+static irqreturn_t sgm_irq(int irq, void *data)
+{
+	struct sgm4154x *sgm = data;
+
+	power_supply_changed(sgm->psy);
+	return IRQ_HANDLED;
+}
+
+static void sgm_unregister(void *data)
+{
+	charger_device_unregister(data);
+}
+
+/* Compare DT offsets, not dynamically allocated Linux GPIO numbers. */
+static int sgm_check_pins(struct device_node *node)
+{
+	struct of_phandle_args intr, enable;
+	int ret;
+
+	ret = of_parse_phandle_with_args(node, "sgm,irq-gpio", "#gpio-cells",
+					 0, &intr);
+	if (ret)
+		return ret;
+	ret = of_parse_phandle_with_args(node, "sgm,chg-en-gpio", "#gpio-cells",
+					 0, &enable);
+	if (!ret) {
+		if (intr.np != enable.np || intr.args_count != 2 ||
+		    enable.args_count != 2 || intr.args[0] != 20 ||
+		    enable.args[0] != 166 || intr.args[1] || enable.args[1])
+			ret = -EINVAL;
+		of_node_put(enable.np);
+	}
+	of_node_put(intr.np);
+	return ret;
+}
+
+static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
+{
+	struct device *dev = &client->dev;
+	struct power_supply_config cfg = { .of_node = dev->of_node };
+	struct sgm4154x *sgm;
+	const char *name;
+	int gpio, irq, part, ret;
+
+	if (!of_device_is_compatible(dev->of_node, "sgm,sgm4154x") ||
+	    client->addr != 0x1a ||
+	    of_property_read_string(dev->of_node, "charger_name", &name) ||
+	    strcmp(name, "primary_chg"))
+		return -ENODEV;
+	if (!i2c_check_functionality(client->adapter,
+				     I2C_FUNC_SMBUS_READ_BYTE_DATA))
+		return -EOPNOTSUPP;
+
+	sgm = devm_kzalloc(dev, sizeof(*sgm), GFP_KERNEL);
+	if (!sgm)
+		return -ENOMEM;
+	sgm->client = client;
+	part = sgm_read(sgm, SGM_ID);
+	if (part < 0)
+		return part;
+	if (!sgm_supported(part)) {
+		dev_err(dev, "unexpected REG0B=%02x\n", part);
+		return -ENODEV;
+	}
+
+	ret = sgm_check_pins(dev->of_node);
+	if (ret) {
+		dev_err(dev, "unexpected JD P10 GPIO description: %d\n", ret);
+		return ret;
+	}
+	gpio = of_get_named_gpio(dev->of_node, "sgm,irq-gpio", 0);
+	if (gpio < 0)
+		return gpio;
+	ret = devm_gpio_request_one(dev, gpio, GPIOF_IN, "sgm4154x-int");
+	if (ret)
+		return ret;
+	irq = gpio_to_irq(gpio);
+	if (irq < 0)
+		return irq;
+
+	cfg.drv_data = sgm;
+	sgm->psy = devm_power_supply_register(dev, &sgm_desc, &cfg);
+	if (IS_ERR(sgm->psy))
+		return PTR_ERR(sgm->psy);
+	ret = devm_request_threaded_irq(dev, irq, NULL, sgm_irq,
+					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					"sgm4154x", sgm);
+	if (ret)
+		return ret;
+
+	/* Publish the primary only after the IRQ and supply are ready. */
+	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,
+					   &sgm_props);
+	if (IS_ERR(sgm->chg))
+		return PTR_ERR(sgm->chg);
+	ret = devm_add_action_or_reset(dev, sgm_unregister, sgm->chg);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
+		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
+	power_supply_changed(sgm->psy);
+	return 0;
+}
+
+static const struct of_device_id sgm_of_match[] = {
+	{ .compatible = "sgm,sgm4154x" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sgm_of_match);
+
+static struct i2c_driver sgm_driver = {
+	.driver = {
+		.name = "sgm4154x",
+		.of_match_table = sgm_of_match,
+		.suppress_bind_attrs = true,
+	},
+	.probe = sgm_probe,
+};
+builtin_i2c_driver(sgm_driver);
+
+MODULE_DESCRIPTION("JD P10 SGM4154x read-only primary charger diagnostics");
+MODULE_LICENSE("GPL");
