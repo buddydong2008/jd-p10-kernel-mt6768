@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* JD P10 OEM table 0xffffff80098b2a48. See usb-round2/husb311-regmap.csv. */
+#ifndef _JD_P10_HUSB311H_H
+#define _JD_P10_HUSB311H_H
+
+#include "std_tcpci_v10.h"
+#include "pd_dbg_info.h"
+
+#define HUSB311_INFO(fmt, ...) pr_debug(fmt, ##__VA_ARGS__)
+
+#define HUSB311H_REG_BMC_CTRL 0x90
+#define HUSB311H_REG_BMCIO_RXDZSEL 0x93
+#define HUSB311H_REG_VCONN_CLIMITEN 0x95
+#define HUSB311H_REG_RT_STATUS 0x97
+#define HUSB311H_REG_RT_INT 0x98
+#define HUSB311H_REG_RT_MASK 0x99
+#define HUSB311H_REG_IDLE_CTRL 0x9b
+#define HUSB311H_REG_INTRST_CTRL 0x9c
+#define HUSB311H_REG_WATCHDOG_CTRL 0x9d
+#define HUSB311H_REG_I2CRST_CTRL 0x9e
+#define HUSB311H_REG_SWRESET 0xa0
+#define HUSB311H_REG_TTCPC_FILTER 0xa1
+#define HUSB311H_REG_DRP_TOGGLE_CYCLE 0xa2
+#define HUSB311H_REG_DRP_DUTY_CTRL 0xa3
+#define HUSB311H_REG_BMCIO_RXDZEN 0xaf
+#define HUSB311H_REG_UNLOCK_PW_2 0xf0
+#define HUSB311H_REG_EFUSE5 0xf6
+
+#define HUSB311H_REG_DISCHARGE_EN BIT(5)
+#define HUSB311H_REG_BMCIO_LPRPRD BIT(4)
+#define HUSB311H_REG_BMCIO_LPEN BIT(3)
+#define HUSB311H_REG_BMCIO_BG_EN BIT(2)
+#define HUSB311H_REG_VBUS_DET_EN BIT(1)
+#define HUSB311H_REG_BMCIO_OSC_EN BIT(0)
+#define HUSB311H_REG_VBUS_80 BIT(1)
+#define HUSB311H_REG_M_RA_DETACH BIT(5)
+#define HUSB311H_REG_M_VBUS_80 BIT(1)
+#define HUSB311H_REG_M_WAKEUP BIT(0)
+
+/* OEM 08a057e4-5818 uses only these two idle settings. */
+#define HUSB311H_REG_IDLE_SET(ck, ship, idle, timeout) ((idle) ? 0x38 : 0x30)
+#endif

@@ -237,11 +237,12 @@ config CHARGER_SGM41511
 
 config CHARGER_SGM415XX
 	bool "JD P10 SGM4154x primary charger (read-only diagnostics)"
-	depends on JD_P10_USB_CHRDET && MTK_CHARGER=y && I2C=y && OF_GPIO
+	depends on JD_P10_USB_CHRDET || TCPC_HUSB311
+	depends on MTK_CHARGER=y && I2C=y && OF_GPIO && MTK_PMIC_CHIP_MT6358
 	depends on !MTK_EXTERNAL_CHARGER_TYPE_DETECT && !CHARGER_SGM41516D
 	depends on !CHARGER_SGM41511
 	help
-	  Only for bench testing the JD P10 primary on the K106 USB path.
+	  Only for bench testing the JD P10 primary in a diagnostic build.
 	  Expose status, programmed limits and passive port classification.
 	  No charge control, thermal policy, watchdog, OTG or DP/DM writes.
 	  Do not use as the charge controller in a production build.

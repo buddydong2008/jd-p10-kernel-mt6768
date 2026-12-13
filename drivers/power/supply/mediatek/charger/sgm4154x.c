@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * JD P10 P0: observe the primary charger without changing bootloader
+ * JD P10 P0-B: observe the primary charger without changing bootloader
  * settings or claiming the charge-enable line. No charge policy here.
  */
 #include <linux/i2c.h>
@@ -29,6 +29,9 @@ struct sgm4154x {
 	struct i2c_client *client;
 	struct power_supply *psy;
 	struct charger_device *chg;
+	struct mutex io_lock;
+	unsigned int irq_count, latch_errors;
+	int history, live, detection;
 };
 
 static bool sgm_supported(u8 id)
@@ -103,7 +106,7 @@ static int sgm_phase(u8 status)
 	return sgm_sink(status) ? (status >> 3) & 3 : 0;
 }
 
-static int sgm_read(struct sgm4154x *sgm, u8 reg)
+static int sgm_read_locked(struct sgm4154x *sgm, u8 reg)
 {
 	int ret = i2c_smbus_read_byte_data(sgm->client, reg);
 
@@ -111,6 +114,41 @@ static int sgm_read(struct sgm4154x *sgm, u8 reg)
 		dev_err_ratelimited(&sgm->client->dev,
 				    "read %02x failed: %d\n", reg, ret);
 	return ret;
+}
+
+static int sgm_read(struct sgm4154x *sgm, u8 reg)
+{
+	int ret;
+
+	mutex_lock(&sgm->io_lock);
+	ret = sgm_read_locked(sgm, reg);
+	mutex_unlock(&sgm->io_lock);
+	return ret;
+}
+
+/*
+ * REG09 and REG0E are latched. Capture the history before acknowledging
+ * the current condition. Do not consume them again on sysfs/PSY reads.
+ * Negative values are I/O errors, never evidence of an absent fault.
+ */
+static void sgm_capture(struct sgm4154x *sgm, bool irq)
+{
+	mutex_lock(&sgm->io_lock);
+	if (!irq && sgm->irq_count)
+		goto out;
+	if (irq)
+		sgm->irq_count++;
+	sgm->history = sgm_read_locked(sgm, 9);
+	sgm->live = sgm_read_locked(sgm, 9);
+	sgm->detection = sgm_read_locked(sgm, 14);
+	if (sgm->history < 0 || sgm->live < 0 || sgm->detection < 0)
+		sgm->latch_errors++;
+	if (sgm->history || sgm->live || sgm->detection)
+		dev_info_ratelimited(&sgm->client->dev,
+			"irq=%u fault_history=%d fault_live=%d detect=%d\n",
+			sgm->irq_count, sgm->history, sgm->live, sgm->detection);
+out:
+	mutex_unlock(&sgm->io_lock);
 }
 
 static int sgm_enabled(struct charger_device *chg, bool *en)
@@ -265,10 +303,66 @@ static const struct power_supply_desc sgm_desc = {
 	.get_property = sgm_get_property,
 };
 
+/*
+ * One on-demand sample for comparison with the OEM monitor. No REG09
+ * (latched faults), polling worker, GPIO change or charger policy writes.
+ * Reject a transition seen across the two status samples.
+ */
+static int sgm_sample(struct sgm4154x *sgm, u8 *data)
+{
+	static const u8 regs[] = { 8, 10, 0, 1, 2, 3, 4, 5, 6, 10, 8 };
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		ret = sgm_read(sgm, regs[i]);
+		if (ret < 0)
+			return ret;
+		data[i] = ret;
+	}
+	if (data[0] != data[10] || data[1] != data[9])
+		return -EAGAIN;
+	return 0;
+}
+
+static ssize_t p0_snapshot_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	u8 d[11];
+	unsigned int seq;
+	int ret;
+
+	mutex_lock(&sgm->io_lock);
+	seq = sgm->irq_count;
+	mutex_unlock(&sgm->io_lock);
+	ret = sgm_sample(sgm, d);
+	if (ret)
+		return ret;
+	mutex_lock(&sgm->io_lock);
+	if (seq != sgm->irq_count) {
+		mutex_unlock(&sgm->io_lock);
+		return -EAGAIN;
+	}
+	ret = scnprintf(buf, PAGE_SIZE,
+		"00=%02x 01=%02x 02=%02x 03=%02x 04=%02x 05=%02x 06=%02x "
+		"08=%02x 0a=%02x irq=%u errors=%u history=%d live=%d det=%d\n",
+		d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[0], d[1],
+		seq, sgm->latch_errors, sgm->history, sgm->live, sgm->detection);
+	mutex_unlock(&sgm->io_lock);
+	return ret;
+}
+static DEVICE_ATTR_RO(p0_snapshot);
+
+static void sgm_remove_snapshot(void *dev)
+{
+	device_remove_file(dev, &dev_attr_p0_snapshot);
+}
+
 static irqreturn_t sgm_irq(int irq, void *data)
 {
 	struct sgm4154x *sgm = data;
 
+	sgm_capture(sgm, true);
 	power_supply_changed(sgm->psy);
 	return IRQ_HANDLED;
 }
@@ -322,6 +416,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (!sgm)
 		return -ENOMEM;
 	sgm->client = client;
+	mutex_init(&sgm->io_lock);
 	part = sgm_read(sgm, SGM_ID);
 	if (part < 0)
 		return part;
@@ -352,6 +447,15 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = devm_request_threaded_irq(dev, irq, NULL, sgm_irq,
 					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 					"sgm4154x", sgm);
+	if (ret)
+		return ret;
+
+	sgm_capture(sgm, false);
+	i2c_set_clientdata(client, sgm);
+	ret = device_create_file(dev, &dev_attr_p0_snapshot);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, sgm_remove_snapshot, dev);
 	if (ret)
 		return ret;
 

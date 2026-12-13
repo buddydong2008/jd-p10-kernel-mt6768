@@ -30,6 +30,12 @@ enum mt_usb_vbus_id_state {
 	MUSB_VBUS_VALID,
 };
 
+static bool jd_p10_device_only(void)
+{
+	return IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) ||
+	       IS_ENABLED(CONFIG_TCPC_HUSB311);
+}
+
 static char *mailbox_state_string(enum mt_usb_vbus_id_state state)
 {
 	switch (state) {
@@ -130,7 +136,7 @@ static void mt_usb_set_mailbox(struct otg_switch_mtk *otg_sx,
 		otg_sx->sw_state &= ~MUSB_VBUS_VALID;
 		break;
 	case MUSB_VBUS_VALID:
-		if (!IS_ENABLED(CONFIG_JD_P10_USB_CHRDET))
+		if (!jd_p10_device_only())
 			mt_usb_set_vbus(otg_sx, true);
 		/* avoid suspend when works as device */
 		otg_sx->sw_state |= MUSB_VBUS_VALID;
@@ -262,7 +268,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	bool id_event, vbus_event;
 	static bool first_init = true;
 
-	if (IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) && role == USB_ROLE_HOST)
+	if (jd_p10_device_only() && role == USB_ROLE_HOST)
 		return -EOPNOTSUPP;
 
 	dev_info(dev, "role_sx_set role %d, latest_role: %d\n",
@@ -346,7 +352,7 @@ static enum usb_role mt_usb_role_sx_get(struct device *dev)
 	struct musb *musb = glue->mtk_musb;
 	enum usb_role role;
 
-	if (IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) && !musb->is_host &&
+	if (jd_p10_device_only() && !musb->is_host &&
 	    !(glue->otg_sx.sw_state & MUSB_VBUS_VALID))
 		return USB_ROLE_NONE;
 	role = musb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
@@ -375,7 +381,7 @@ static int mt_usb_role_sw_register(struct otg_switch_mtk *otg_sx)
 	mt_usb_role_sx_set(glue->dev, USB_ROLE_NONE);
 	musb->usb_connected = 0;
 
-#ifndef CONFIG_JD_P10_USB_CHRDET
+#if !defined(CONFIG_JD_P10_USB_CHRDET) && !defined(CONFIG_TCPC_HUSB311)
 	/* JD_P10: no HUSB311 TCPC driver in this tree, so the charger stack never
 	 * reports VBUS and MUSB stays in host mode (no UDC, no adb).  Force
 	 * peripheral mode, same effect as writing 3 to /sys/devices/platform/mt_usb/cmode.
@@ -404,7 +410,7 @@ static ssize_t cmode_store(struct device *dev,
 	if (kstrtoint(buf, 10, &mode))
 		return -EINVAL;
 
-	if (IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) && mode == MUSB_DR_OPERATION_HOST)
+	if (jd_p10_device_only() && mode == MUSB_DR_OPERATION_HOST)
 		return -EOPNOTSUPP;
 
 	dev_info(dev, "store cmode %d op_mode %d\n", mode, otg_sx->op_mode);

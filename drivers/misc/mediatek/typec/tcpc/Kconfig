@@ -123,7 +123,14 @@ config MTK_TYPEC_WATER_DETECT_BY_PCB
 
 config TCPC_HUSB311
 	bool "HUSB311 Type-C port controller"
-	depends on TCPC_CLASS
+	depends on TCPC_CLASS && MACH_MT6768 && I2C=y && OF_GPIO && RT_REGMAP
 	help
 	  Hynetek HUSB311 TCPC on JD_P10 (mt8786).
 	  Ported from stock CONFIG_TCPC_HUSB311=y.
+
+config JD_P10_HUSB311_ID
+	bool "JD P10 HUSB311 read-only identification on K106"
+	depends on JD_P10_USB_CHRDET && I2C=y && OF_GPIO && !TCPC_HUSB311
+	help
+	  Verify the board DT and read VID/PID/DID without a reset. Does
+	  not register a TCPC, claim an IRQ or change the active USB role.

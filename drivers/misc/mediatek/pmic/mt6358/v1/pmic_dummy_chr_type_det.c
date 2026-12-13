@@ -232,11 +232,11 @@ static int __init pmic_chrdet_init(void)
 {
 #ifdef CONFIG_CHARGER_SGM415XX
 	/*
-	 * The K106 worker owns USB. The MTK "charger" supply can disappear
+	 * K106 or the bench TCPC owns USB. The MTK supply can disappear
 	 * on TCPC defer, and writing CHARGE_TYPE also controls MUSB.
 	 * Query via the SGM supply instead of installing a second producer.
 	 */
-	pr_info("JD P10 P0: passive charger detection, K106 owns USB\n");
+	pr_info("JD P10 P0: passive charger detection, no PMIC USB publisher\n");
 	return 0;
 #endif
 	mutex_init(&chrdet_lock);

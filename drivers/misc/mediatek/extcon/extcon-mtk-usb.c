@@ -29,6 +29,9 @@
 #ifdef CONFIG_TCPC_CLASS
 #include "tcpm.h"
 #endif
+#ifdef CONFIG_TCPC_HUSB311
+#include "tcpci_core.h"
+#endif
 
 #ifdef CONFIG_MTK_USB_TYPEC_U3_MUX
 #include "../typec/switch/mux_switch.h"
@@ -573,13 +576,45 @@ EXPORT_SYMBOL_GPL(mt_usb_disconnect_v1);
 	extern bool mtk_mt_pmic_get_vcdt(void);
 #endif
 
-#ifdef CONFIG_JD_P10_USB_CHRDET
-/*
- * The K105 charger waits for a missing TCPC. Sample CHRDET directly,
- * without taking the PMIC IRQ from the charger or programming the port.
- * Only act on a stable edge. Leave explicit role writes alone between
- * edges so a recovery ramdisk can still cycle the link.
- */
+#ifdef CONFIG_TCPC_HUSB311
+/* Sink bench only. The notifier wakes work, never switches roles inline. */
+static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct mtk_extcon_info *info =
+		container_of(nb, struct mtk_extcon_info, tcpc_nb);
+
+	if (event == TCP_NOTIFY_TYPEC_STATE)
+		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	return NOTIFY_OK;
+}
+
+static int jd_p1_data_port(struct mtk_extcon_info *info, unsigned int *present)
+{
+	struct power_supply *psy;
+	union power_supply_propval type;
+	int state, ret;
+
+	state = tcpm_inquire_typec_attach_state(info->tcpc_dev);
+	*present = 0;
+	if (state != TYPEC_ATTACHED_SNK)
+		return 0;
+	psy = power_supply_get_by_name("sgm4154x-charger");
+	if (!psy)
+		return -ENODEV;
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &type);
+	power_supply_put(psy);
+	if (ret)
+		return ret;
+	if (type.intval == POWER_SUPPLY_USB_TYPE_UNKNOWN)
+		return -EAGAIN;
+	*present = type.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+		   type.intval == POWER_SUPPLY_USB_TYPE_CDP;
+	return 0;
+}
+#endif
+
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+/* Only promote a stable sample. Do not touch the role between edges. */
 static void jd_p10_detect(struct work_struct *work)
 {
 	struct mtk_extcon_info *extcon =
@@ -589,11 +624,16 @@ static void jd_p10_detect(struct work_struct *work)
 	enum usb_role role;
 	int ret;
 
+#ifdef CONFIG_TCPC_HUSB311
+	ret = jd_p1_data_port(extcon, &present);
+#else
 	ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
 				  PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
+#endif
 	if (ret) {
 		extcon->jd_sample = -1;
-		dev_warn_ratelimited(extcon->dev, "JD_USB CHRDET read %d\n", ret);
+		if (ret != -EAGAIN)
+			dev_warn_ratelimited(extcon->dev, "JD_USB sample %d\n", ret);
 		goto rearm;
 	}
 	if (extcon->jd_sample != (int)present) {
@@ -619,7 +659,8 @@ static void jd_p10_detect(struct work_struct *work)
 		goto rearm;
 	}
 	extcon->c_role = new_dr;
-	dev_info(extcon->dev, "JD_USB CHRDET=%u requested=%s\n",
+	dev_info(extcon->dev, "JD_USB %s=%u requested=%s\n",
+		 IS_ENABLED(CONFIG_TCPC_HUSB311) ? "CC_DATA" : "CHRDET",
 		 present, present ? "device" : "none");
 rearm:
 	queue_delayed_work(system_freezable_wq, &extcon->jd_work,
@@ -682,20 +723,41 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 
 	extcon->role_sw = usb_role_switch_get(extcon->dev);
 	if (IS_ERR(extcon->role_sw) ||
-	    (IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) && !extcon->role_sw)) {
+	    ((IS_ENABLED(CONFIG_JD_P10_USB_CHRDET) ||
+	      IS_ENABLED(CONFIG_TCPC_HUSB311)) && !extcon->role_sw)) {
 		dev_err(dev, "failed to get usb role\n");
 		device_connection_remove(&extcon->dev_conn);
 		kfree(extcon->dev_conn.endpoint[0]);
 		return extcon->role_sw ? PTR_ERR(extcon->role_sw) : -EPROBE_DEFER;
 	}
 
-#ifdef CONFIG_JD_P10_USB_CHRDET
-	/* Single owner. Do not register competing ID/PSY/TCPC callbacks. */
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+	/* Single owner. Never register the generic ID/PSY/host callbacks. */
 	extcon->jd_sample = -1;
 	extcon->c_role = UINT_MAX;
 	INIT_DELAYED_WORK(&extcon->jd_work, jd_p10_detect);
 	platform_set_drvdata(pdev, extcon);
+#ifdef CONFIG_TCPC_HUSB311
+	extcon->tcpc_dev = tcpc_dev_get_by_name("type_c_port0");
+	if (extcon->tcpc_dev) {
+		extcon->tcpc_nb.notifier_call = jd_p1_event;
+		ret = register_tcp_dev_notifier(extcon->tcpc_dev,
+				&extcon->tcpc_nb, TCP_NOTIFY_TYPE_USB);
+	} else {
+		ret = -EPROBE_DEFER;
+	}
+	if (ret < 0) {
+		if (extcon->tcpc_dev)
+			put_device(&extcon->tcpc_dev->dev);
+		usb_role_switch_put(extcon->role_sw);
+		device_connection_remove(&extcon->dev_conn);
+		kfree(extcon->dev_conn.endpoint[0]);
+		return ret;
+	}
+	dev_info(dev, "JD_USB TCPC sink + SGM data detection active\n");
+#else
 	dev_info(dev, "JD_USB MT6358 peripheral detection active\n");
+#endif
 	queue_delayed_work(system_freezable_wq, &extcon->jd_work, 0);
 	return 0;
 #endif
@@ -773,10 +835,17 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
-#ifdef CONFIG_JD_P10_USB_CHRDET
+#ifdef CONFIG_TCPC_HUSB311
+	unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+				    TCP_NOTIFY_TYPE_USB);
+#endif
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
 	usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
 	usb_role_switch_put(extcon->role_sw);
+#endif
+#ifdef CONFIG_TCPC_HUSB311
+	put_device(&extcon->tcpc_dev->dev);
 #endif
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
@@ -789,7 +858,11 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
-#ifdef CONFIG_JD_P10_USB_CHRDET
+#ifdef CONFIG_TCPC_HUSB311
+	unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+				    TCP_NOTIFY_TYPE_USB);
+#endif
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
 	return;
 #endif

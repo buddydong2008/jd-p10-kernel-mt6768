@@ -27,3 +27,4 @@ endif
 
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/typec/tcpc/
 obj-$(CONFIG_TCPC_HUSB311)		+= tcpc_husb311.o
+obj-$(CONFIG_JD_P10_HUSB311_ID)	+= husb311_p10_id.o

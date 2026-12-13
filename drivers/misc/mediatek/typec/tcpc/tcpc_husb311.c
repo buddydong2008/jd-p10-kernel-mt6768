@@ -24,6 +24,7 @@
 #include "inc/pd_dbg_info.h"
 #include "inc/tcpci.h"
 #include "inc/husb311h.h"
+#include "inc/husb311-p10.h"
 
 #ifdef CONFIG_RT_REGMAP
 #include <mt-plat/rt-regmap.h>
@@ -33,7 +34,7 @@
 
 /* #define DEBUG_GPIO	66 */
 
-#define HUSB311H_DRV_VERSION	"2.0.5_MTK"
+#define HUSB311H_DRV_VERSION	"JD-P10-sink-test"
 
 #define HUSB311H_IRQ_WAKE_TIME	(500) /* ms */
 
@@ -61,54 +62,49 @@ struct husb311_chip {
 };
 
 #ifdef CONFIG_RT_REGMAP
-RT_REG_DECL(TCPC_V10_REG_VID, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_PID, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_DID, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_TYPEC_REV, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_PD_REV, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_PDIF_REV, 2, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(TCPC_V10_REG_VID, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_PID, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_DID, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_TYPEC_REV, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_PD_REV, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_PDIF_REV, 2, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_ALERT, 2, RT_VOLATILE, {});
-RT_REG_DECL(TCPC_V10_REG_ALERT_MASK, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_POWER_STATUS_MASK, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_FAULT_STATUS_MASK, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_TCPC_CTRL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_ROLE_CTRL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_FAULT_CTRL, 1, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(TCPC_V10_REG_ALERT_MASK, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_POWER_STATUS_MASK, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_FAULT_STATUS_MASK, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_TCPC_CTRL, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_ROLE_CTRL, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_FAULT_CTRL, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_POWER_CTRL, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_CC_STATUS, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_POWER_STATUS, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_FAULT_STATUS, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_COMMAND, 1, RT_VOLATILE, {});
-RT_REG_DECL(TCPC_V10_REG_MSG_HDR_INFO, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_RX_DETECT, 1, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(TCPC_V10_REG_MSG_HDR_INFO, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_RX_DETECT, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_RX_BYTE_CNT, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_RX_BUF_FRAME_TYPE, 1, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_RX_HDR, 2, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_RX_DATA, 28, RT_VOLATILE, {});
 RT_REG_DECL(TCPC_V10_REG_TRANSMIT, 1, RT_VOLATILE, {});
-RT_REG_DECL(TCPC_V10_REG_TX_BYTE_CNT, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_TX_HDR, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(TCPC_V10_REG_TX_DATA, 28, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_CONFIG_GPIO0, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_PHY_CTRL1, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_CLK_CTRL2, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_CLK_CTRL3, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_PRL_FSM_RESET, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_TX_BYTE_CNT, 1, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_TX_HDR, 2, RT_VOLATILE, {});
+RT_REG_DECL(TCPC_V10_REG_TX_DATA, 28, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_BMC_CTRL, 1, RT_VOLATILE, {});
-RT_REG_DECL(HUSB311H_REG_BMCIO_RXDZSEL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_VCONN_CLIMITEN, 1, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(HUSB311H_REG_BMCIO_RXDZSEL, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_VCONN_CLIMITEN, 1, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_RT_STATUS, 1, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_RT_INT, 1, RT_VOLATILE, {});
-RT_REG_DECL(HUSB311H_REG_RT_MASK, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_IDLE_CTRL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_INTRST_CTRL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_WATCHDOG_CTRL, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_I2CRST_CTRL, 1, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(HUSB311H_REG_RT_MASK, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_IDLE_CTRL, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_INTRST_CTRL, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_WATCHDOG_CTRL, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_I2CRST_CTRL, 1, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_SWRESET, 1, RT_VOLATILE, {});
-RT_REG_DECL(HUSB311H_REG_TTCPC_FILTER, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_DRP_TOGGLE_CYCLE, 1, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_DRP_DUTY_CTRL, 2, RT_NORMAL_WR_ONCE, {});
-RT_REG_DECL(HUSB311H_REG_BMCIO_RXDZEN, 1, RT_NORMAL_WR_ONCE, {});
+RT_REG_DECL(HUSB311H_REG_TTCPC_FILTER, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_DRP_TOGGLE_CYCLE, 1, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_DRP_DUTY_CTRL, 2, RT_VOLATILE, {});
+RT_REG_DECL(HUSB311H_REG_BMCIO_RXDZEN, 1, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_UNLOCK_PW_2, 2, RT_VOLATILE, {});
 RT_REG_DECL(HUSB311H_REG_EFUSE5, 1, RT_VOLATILE, {});
 
@@ -141,11 +137,6 @@ static const rt_register_map_t husb311_chip_regmap[] = {
 	RT_REG(TCPC_V10_REG_TX_BYTE_CNT),
 	RT_REG(TCPC_V10_REG_TX_HDR),
 	RT_REG(TCPC_V10_REG_TX_DATA),
-	RT_REG(HUSB311H_REG_CONFIG_GPIO0),
-	RT_REG(HUSB311H_REG_PHY_CTRL1),
-	RT_REG(HUSB311H_REG_CLK_CTRL2),
-	RT_REG(HUSB311H_REG_CLK_CTRL3),
-	RT_REG(HUSB311H_REG_PRL_FSM_RESET),
 	RT_REG(HUSB311H_REG_BMC_CTRL),
 	RT_REG(HUSB311H_REG_BMCIO_RXDZSEL),
 	RT_REG(HUSB311H_REG_VCONN_CLIMITEN),
@@ -177,6 +168,8 @@ static int husb311_read_device(void *client, u32 reg, int len, void *dst)
 	while (1) {
 		t1 = local_clock();
 		ret = i2c_smbus_read_i2c_block_data(i2c, reg, len, dst);
+		if (ret >= 0 && ret != len)
+			ret = -EIO;
 		t2 = local_clock();
 		HUSB311_INFO("%s del = %lluus, reg = %02X, len = %d\n",
 			    __func__, (t2 - t1) / NSEC_PER_USEC, reg, len);
@@ -341,7 +334,6 @@ static int husb311_regmap_init(struct husb311_chip *chip)
 #ifdef CONFIG_RT_REGMAP
 	struct rt_regmap_properties *props;
 	char name[32];
-	int len;
 
 	props = devm_kzalloc(chip->dev, sizeof(*props), GFP_KERNEL);
 	if (!props)
@@ -354,15 +346,12 @@ static int husb311_regmap_init(struct husb311_chip *chip)
 				RT_IO_PASS_THROUGH | RT_DBG_SPECIAL;
 	snprintf(name, sizeof(name), "husb311-%02x", chip->client->addr);
 
-	len = strlen(name);
-	props->name = kzalloc(len+1, GFP_KERNEL);
-	props->aliases = kzalloc(len+1, GFP_KERNEL);
+	props->name = devm_kstrdup(chip->dev, name, GFP_KERNEL);
+	props->aliases = props->name;
 
 	if ((!props->name) || (!props->aliases))
 		return -ENOMEM;
 
-	strlcpy((char *)props->name, name, len+1);
-	strlcpy((char *)props->aliases, name, len+1);
 	props->io_log_en = 0;
 
 	chip->m_dev = rt_regmap_device_register(props,
@@ -399,48 +388,7 @@ static inline int husb311_software_reset(struct tcpc_device *tcpc)
 	return 0;
 }
 
-static inline int husb311_command(struct tcpc_device *tcpc, uint8_t cmd)
-{
-	return husb311_i2c_write8(tcpc, TCPC_V10_REG_COMMAND, cmd);
-}
-
-static int husb311_init_vbus_cal(struct tcpc_device *tcpc)
-{
-	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
-	const u8 val_en_test_mode[] = {0x86, 0x62};
-	const u8 val_dis_test_mode[] = {0x00, 0x00};
-	int ret = 0;
-	u8 data = 0;
-	s8 cal = 0;
-
-	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
-			ARRAY_SIZE(val_en_test_mode), val_en_test_mode);
-	if (ret < 0)
-		dev_notice(chip->dev, "%s en test mode fail(%d)\n",
-				__func__, ret);
-
-	ret = husb311_reg_read(chip->client, HUSB311H_REG_EFUSE5);
-	if (ret < 0)
-		goto out;
-
-	data = ret;
-	data = (data & HUSB311H_REG_M_VBUS_CAL) >> HUSB311H_REG_S_VBUS_CAL;
-	cal = (data & BIT(2)) ? (data | GENMASK(7, 3)) : data;
-	cal -= 2;
-	if (cal < HUSB311H_REG_MIN_VBUS_CAL)
-		cal = HUSB311H_REG_MIN_VBUS_CAL;
-	data = (cal << HUSB311H_REG_S_VBUS_CAL) | (ret & GENMASK(4, 0));
-
-	ret = husb311_reg_write(chip->client, HUSB311H_REG_EFUSE5, data);
-out:
-	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
-			ARRAY_SIZE(val_dis_test_mode), val_dis_test_mode);
-	if (ret < 0)
-		dev_notice(chip->dev, "%s dis test mode fail(%d)\n",
-				__func__, ret);
-
-	return ret;
-}
+/* Bench builds leave factory trim and test mode untouched. */
 
 static int husb311_init_alert_mask(struct tcpc_device *tcpc)
 {
@@ -473,9 +421,8 @@ static int husb311_init_power_status_mask(struct tcpc_device *tcpc)
 
 static int husb311_init_fault_mask(struct tcpc_device *tcpc)
 {
-	const uint8_t mask =
-		TCPC_V10_REG_FAULT_STATUS_VCONN_OV |
-		TCPC_V10_REG_FAULT_STATUS_VCONN_OC;
+	/* Stock 08a04f4c uses 0x82. */
+	const uint8_t mask = 0x82;
 
 	return husb311_i2c_write8(tcpc,
 			TCPC_V10_REG_FAULT_STATUS_MASK, mask);
@@ -483,25 +430,13 @@ static int husb311_init_fault_mask(struct tcpc_device *tcpc)
 
 static int husb311_init_rt_mask(struct tcpc_device *tcpc)
 {
-	uint8_t rt_mask = 0;
-#ifdef CONFIG_TCPC_WATCHDOG_EN
-	rt_mask |= HUSB311H_REG_M_WATCHDOG;
-#endif /* CONFIG_TCPC_WATCHDOG_EN */
-#ifdef CONFIG_TCPC_VSAFE0V_DETECT_IC
-	rt_mask |= HUSB311H_REG_M_VBUS_80;
-#endif /* CONFIG_TCPC_VSAFE0V_DETECT_IC */
+	u8 mask = HUSB311H_REG_M_VBUS_80;
 
-#ifdef CONFIG_TYPEC_CAP_RA_DETACH
 	if (tcpc->tcpc_flags & TCPC_FLAGS_CHECK_RA_DETACHE)
-		rt_mask |= HUSB311H_REG_M_RA_DETACH;
-#endif /* CONFIG_TYPEC_CAP_RA_DETACH */
-
-#ifdef CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG
+		mask |= HUSB311H_REG_M_RA_DETACH;
 	if (tcpc->tcpc_flags & TCPC_FLAGS_LPM_WAKEUP_WATCHDOG)
-		rt_mask |= HUSB311H_REG_M_WAKEUP;
-#endif	/* CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG */
-
-	return husb311_i2c_write8(tcpc, HUSB311H_REG_RT_MASK, rt_mask);
+		mask |= HUSB311H_REG_M_WAKEUP;
+	return husb311_i2c_write8(tcpc, HUSB311H_REG_RT_MASK, mask);
 }
 
 static inline void husb311_poll_ctrl(struct husb311_chip *chip)
@@ -522,7 +457,7 @@ static void husb311_irq_work_handler(struct kthread_work *work)
 	struct husb311_chip *chip =
 			container_of(work, struct husb311_chip, irq_work);
 	int regval = 0;
-	int gpio_val;
+	int gpio_val, budget = 64;
 
 	husb311_poll_ctrl(chip);
 	/* make sure I2C bus had resumed */
@@ -538,7 +473,9 @@ static void husb311_irq_work_handler(struct kthread_work *work)
 		if (regval)
 			break;
 		gpio_val = gpio_get_value(chip->irq_gpio);
-	} while (gpio_val == 0);
+	} while (!gpio_val && --budget);
+	if (!budget)
+		dev_warn_ratelimited(chip->dev, "IRQ remains asserted\n");
 
 	tcpci_unlock_typec(chip->tcpc);
 	up(&chip->suspend_lock);
@@ -576,18 +513,17 @@ static int husb311_init_alert(struct tcpc_device *tcpc)
 	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
 	int ret;
 	char *name;
-	int len;
 
-	/* Clear Alert Mask & Status */
-	husb311_write_word(chip->client, TCPC_V10_REG_ALERT_MASK, 0);
-	husb311_write_word(chip->client, TCPC_V10_REG_ALERT, 0xffff);
-
-	len = strlen(chip->tcpc_desc->name);
-	name = devm_kzalloc(chip->dev, len+5, GFP_KERNEL);
+	ret = husb311_write_word(chip->client, TCPC_V10_REG_ALERT_MASK, 0);
+	if (ret < 0)
+		return ret;
+	ret = husb311_write_word(chip->client, TCPC_V10_REG_ALERT, 0xffff);
+	if (ret < 0)
+		return ret;
+	name = devm_kasprintf(chip->dev, GFP_KERNEL, "%s-IRQ",
+			     chip->tcpc_desc->name);
 	if (!name)
 		return -ENOMEM;
-
-	snprintf(name, PAGE_SIZE, "%s-IRQ", chip->tcpc_desc->name);
 
 	pr_info("%s name = %s, gpio = %d\n", __func__,
 				chip->tcpc_desc->name, chip->irq_gpio);
@@ -614,7 +550,7 @@ static int husb311_init_alert(struct tcpc_device *tcpc)
 	if (chip->irq <= 0) {
 		pr_err("%s gpio to irq fail, chip->irq(%d)\n",
 						__func__, chip->irq);
-		goto init_alert_err;
+		return chip->irq ?: -EINVAL;
 	}
 
 	pr_info("%s : IRQ number = %d\n", __func__, chip->irq);
@@ -624,25 +560,33 @@ static int husb311_init_alert(struct tcpc_device *tcpc)
 			&chip->irq_worker, "%s", chip->tcpc_desc->name);
 	if (IS_ERR(chip->irq_worker_task)) {
 		pr_err("Error: Could not create tcpc task\n");
-		goto init_alert_err;
+		return PTR_ERR(chip->irq_worker_task);
 	}
 
 	sched_setscheduler(chip->irq_worker_task, SCHED_FIFO, &param);
 	kthread_init_work(&chip->irq_work, husb311_irq_work_handler);
 
-	pr_info("IRQF_NO_THREAD Test\n");
 	ret = request_irq(chip->irq, husb311_intr_handler,
 		IRQF_TRIGGER_FALLING | IRQF_NO_THREAD, name, chip);
 	if (ret < 0) {
 		pr_err("Error: failed to request irq%d (gpio = %d, ret = %d)\n",
 			chip->irq, chip->irq_gpio, ret);
-		goto init_alert_err;
+		kthread_stop(chip->irq_worker_task);
+		return ret;
 	}
 
-	enable_irq_wake(chip->irq);
+	ret = enable_irq_wake(chip->irq);
+	if (ret < 0) {
+		free_irq(chip->irq, chip);
+		kthread_stop(chip->irq_worker_task);
+		cancel_delayed_work_sync(&chip->poll_work);
+		if (atomic_xchg(&chip->poll_count, 0))
+			cpu_idle_poll_ctrl(false);
+		return ret;
+	}
 	return 0;
 init_alert_err:
-	return -EINVAL;
+	return ret;
 }
 
 int husb311_alert_status_clear(struct tcpc_device *tcpc, uint32_t mask)
@@ -676,34 +620,15 @@ int husb311_alert_status_clear(struct tcpc_device *tcpc, uint32_t mask)
 
 static int husb311h_set_clock_gating(struct tcpc_device *tcpc, bool en)
 {
-	int ret = 0;
+	int ret;
 
-#ifdef CONFIG_TCPC_CLOCK_GATING
-	int i = 0;
-	uint8_t clk2 = HUSB311H_REG_CLK_DIV_600K_EN
-		| HUSB311H_REG_CLK_DIV_300K_EN | HUSB311H_REG_CLK_CK_300K_EN;
-	uint8_t clk3 = HUSB311H_REG_CLK_DIV_2P4M_EN;
-
-	if (!en) {
-		clk2 |=
-			HUSB311H_REG_CLK_BCLK2_EN | HUSB311H_REG_CLK_BCLK_EN;
-		clk3 |=
-			HUSB311H_REG_CLK_CK_24M_EN | HUSB311H_REG_CLK_PCLK_EN;
-	}
-
-	if (en) {
-		for (i = 0; i < 2; i++)
-			ret = husb311_alert_status_clear(tcpc,
-				TCPC_REG_ALERT_RX_ALL_MASK);
-	}
-
-	if (ret == 0)
-		ret = husb311_i2c_write8(tcpc, HUSB311H_REG_CLK_CTRL2, clk2);
-	if (ret == 0)
-		ret = husb311_i2c_write8(tcpc, HUSB311H_REG_CLK_CTRL3, clk3);
-#endif	/* CONFIG_TCPC_CLOCK_GATING */
-
-	return ret;
+	if (!en)
+		return 0;
+	/* OEM 08a0624c, 08a0628c. No private clock register writes. */
+	ret = husb311_alert_status_clear(tcpc, TCPC_REG_ALERT_RX_ALL_MASK);
+	if (ret < 0)
+		return ret;
+	return husb311_alert_status_clear(tcpc, TCPC_REG_ALERT_RX_ALL_MASK);
 }
 
 static inline int husb311h_init_cc_params(
@@ -714,13 +639,9 @@ static inline int husb311h_init_cc_params(
 #ifdef CONFIG_USB_POWER_DELIVERY
 #ifdef CONFIG_USB_PD_SNK_DFT_NO_GOOD_CRC
 	uint8_t en, sel;
-	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
 
 	if (cc_res == TYPEC_CC_VOLT_SNK_DFT) {	/* 0.55 */
 		en = 0;
-		sel = 0x81;
-	} else if (chip->chip_id >= RT1715_DID_D) {	/* 0.35 & 0.75 */
-		en = 1;
 		sel = 0x81;
 	} else {	/* 0.4 & 0.7 */
 		en = 1;
@@ -739,74 +660,56 @@ static inline int husb311h_init_cc_params(
 static int husb311_tcpc_init(struct tcpc_device *tcpc, bool sw_reset)
 {
 	int ret;
-	bool retry_discard_old = false;
-	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
-
-	HUSB311_INFO("\n");
 
 	if (sw_reset) {
 		ret = husb311_software_reset(tcpc);
 		if (ret < 0)
 			return ret;
 	}
-
-#ifdef CONFIG_TCPC_I2CRST_EN
-	husb311_i2c_write8(tcpc,
-		HUSB311H_REG_I2CRST_CTRL,
-		HUSB311H_REG_I2CRST_SET(true, 0x0f));
-#endif	/* CONFIG_TCPC_I2CRST_EN */
-
-	/* UFP Both RD setting */
-	/* DRP = 0, RpVal = 0 (Default), Rd, Rd */
-	husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL,
-		TCPC_V10_REG_ROLE_CTRL_RES_SET(0, 0, CC_RD, CC_RD));
-
-	if (chip->chip_id == HUSB311H_DID_A) {
-		husb311_i2c_write8(tcpc, TCPC_V10_REG_FAULT_CTRL,
-			TCPC_V10_REG_FAULT_CTRL_DIS_VCONN_OV);
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_I2CRST_CTRL, 0x8f);
+	if (ret < 0)
+		return ret;
+	/* Rd on both CC pins. The first test build is sink-only. */
+	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, 0x0a);
+	if (ret < 0)
+		return ret;
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_TTCPC_FILTER, 10);
+	if (ret < 0)
+		return ret;
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_DRP_TOGGLE_CYCLE, 4);
+	if (ret < 0)
+		return ret;
+	ret = husb311_i2c_write16(tcpc, HUSB311H_REG_DRP_DUTY_CTRL, 330);
+	if (ret < 0)
+		return ret;
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_VCONN_CLIMITEN, 1);
+	if (ret < 0)
+		return ret;
+	if (!sw_reset) {
+		ret = husb311h_set_clock_gating(tcpc, true);
+		if (ret < 0)
+			return ret;
 	}
-
-	/*
-	 * CC Detect Debounce : 26.7*val us
-	 * Transition window count : spec 12~20us, based on 2.4MHz
-	 * DRP Toggle Cycle : 51.2 + 6.4*val ms
-	 * DRP Duyt Ctrl : dcSRC: /1024
-	 */
-
-	husb311_i2c_write8(tcpc, HUSB311H_REG_TTCPC_FILTER, 10);
-	husb311_i2c_write8(tcpc, HUSB311H_REG_DRP_TOGGLE_CYCLE, 4);
-	husb311_i2c_write16(tcpc,
-		HUSB311H_REG_DRP_DUTY_CTRL, TCPC_NORMAL_RP_DUTY);
-
-	/* Vconn OC */
-	husb311_i2c_write8(tcpc, HUSB311H_REG_VCONN_CLIMITEN, 1);
-
-	/* RX/TX Clock Gating (Auto Mode)*/
-	if (!sw_reset)
-		husb311h_set_clock_gating(tcpc, true);
-
-	if (!(tcpc->tcpc_flags & TCPC_FLAGS_RETRY_CRC_DISCARD))
-		retry_discard_old = true;
-
-	husb311_i2c_write8(tcpc, HUSB311H_REG_CONFIG_GPIO0, 0x80);
-
-	/* For BIST, Change Transition Toggle Counter (Noise) from 3 to 7 */
-	husb311_i2c_write8(tcpc, HUSB311H_REG_PHY_CTRL1,
-		HUSB311H_REG_PHY_CTRL1_SET(retry_discard_old, 7, 0, 1));
-
-	tcpci_alert_status_clear(tcpc, 0xffffffff);
-
-	husb311_init_vbus_cal(tcpc);
-	husb311_init_power_status_mask(tcpc);
-	husb311_init_alert_mask(tcpc);
-	husb311_init_fault_mask(tcpc);
-	husb311_init_rt_mask(tcpc);
-
-	/* CK_300K from 320K, SHIPPING off, AUTOIDLE enable, TIMEOUT = 6.4ms */
-	husb311_i2c_write8(tcpc, HUSB311H_REG_IDLE_CTRL,
-		HUSB311H_REG_IDLE_SET(0, 1, 1, 0));
-	mdelay(1);
-
+	ret = husb311_alert_status_clear(tcpc, 0xffffffff);
+	if (ret < 0)
+		return ret;
+	ret = husb311_init_power_status_mask(tcpc);
+	if (ret < 0)
+		return ret;
+	ret = husb311_init_alert_mask(tcpc);
+	if (ret < 0)
+		return ret;
+	ret = husb311_init_fault_mask(tcpc);
+	if (ret < 0)
+		return ret;
+	ret = husb311_init_rt_mask(tcpc);
+	if (ret < 0)
+		return ret;
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_IDLE_CTRL, 0x38);
+	if (ret < 0)
+		return ret;
+	usleep_range(1000, 2000);
+	pr_info("HUSB311 sink init complete flags=%#x\n", tcpc->tcpc_flags);
 	return 0;
 }
 
@@ -967,10 +870,8 @@ static int husb311_get_cc(struct tcpc_device *tcpc, int *cc1, int *cc2)
 	if (*cc2 != TYPEC_CC_VOLT_OPEN)
 		*cc2 |= (act_as_sink << 2);
 
-	husb311h_init_cc_params(tcpc,
-		(uint8_t)tcpc->typec_polarity ? *cc2 : *cc1);
-
-	return 0;
+	return husb311h_init_cc_params(tcpc,
+			tcpc->typec_polarity ? *cc2 : *cc1);
 }
 
 #ifdef CONFIG_TCPC_VSAFE0V_DETECT_IC
@@ -999,38 +900,12 @@ static int husb311_set_cc(struct tcpc_device *tcpc, int pull)
 
 	HUSB311_INFO("pull = 0x%02X\n", pull);
 	pull = TYPEC_CC_PULL_GET_RES(pull);
-	if (pull == TYPEC_CC_DRP) {
-		data = TCPC_V10_REG_ROLE_CTRL_RES_SET(
-				1, rp_lvl, TYPEC_CC_RD, TYPEC_CC_RD);
-
-		ret = husb311_i2c_write8(
-			tcpc, TCPC_V10_REG_ROLE_CTRL, data);
-
-		if (ret == 0) {
-#ifdef CONFIG_TCPC_VSAFE0V_DETECT_IC
-			husb311_enable_vsafe0v_detect(tcpc, false);
-#endif /* CONFIG_TCPC_VSAFE0V_DETECT_IC */
-			ret = husb311_command(tcpc, TCPM_CMD_LOOK_CONNECTION);
-		}
-	} else {
-#ifdef CONFIG_USB_POWER_DELIVERY
-		if (pull == TYPEC_CC_RD && tcpc->pd_wait_pr_swap_complete)
-			husb311h_init_cc_params(tcpc, TYPEC_CC_VOLT_SNK_DFT);
-#endif	/* CONFIG_USB_POWER_DELIVERY */
-
-		pull1 = pull2 = pull;
-
-		if (pull == TYPEC_CC_RP && tcpc->typec_is_attached_src) {
-			if (tcpc->typec_polarity)
-				pull1 = TYPEC_CC_OPEN;
-			else
-				pull2 = TYPEC_CC_OPEN;
-		}
-		data = TCPC_V10_REG_ROLE_CTRL_RES_SET(0, rp_lvl, pull1, pull2);
-		ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, data);
-	}
-
-	return 0;
+	if (pull != TYPEC_CC_RD && pull != TYPEC_CC_OPEN)
+		return -EOPNOTSUPP;
+	pull1 = pull2 = pull;
+	data = TCPC_V10_REG_ROLE_CTRL_RES_SET(0, rp_lvl, pull1, pull2);
+	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, data);
+	return ret;
 }
 
 static int husb311_set_polarity(struct tcpc_device *tcpc, int polarity)
@@ -1064,6 +939,8 @@ static int husb311_set_vconn(struct tcpc_device *tcpc, int enable)
 	int rv;
 	int data;
 
+	if (enable)
+		return -EOPNOTSUPP;
 	data = husb311_i2c_read8(tcpc, TCPC_V10_REG_POWER_CTRL);
 	if (data < 0)
 		return data;
@@ -1124,18 +1001,14 @@ static int husb311_set_low_power_mode(
 #ifdef CONFIG_TCPC_WATCHDOG_EN
 int husb311h_set_watchdog(struct tcpc_device *tcpc, bool en)
 {
-	uint8_t data = HUSB311H_REG_WATCHDOG_CTRL_SET(en, 7);
-
-	return husb311_i2c_write8(tcpc,
-		HUSB311H_REG_WATCHDOG_CTRL, data);
+	return -EOPNOTSUPP;
 }
 #endif	/* CONFIG_TCPC_WATCHDOG_EN */
 
 #ifdef CONFIG_TCPC_INTRST_EN
 int husb311h_set_intrst(struct tcpc_device *tcpc, bool en)
 {
-	return husb311_i2c_write8(tcpc,
-		HUSB311H_REG_INTRST_CTRL, HUSB311H_REG_INTRST_SET(en, 3));
+	return -EOPNOTSUPP;
 }
 #endif	/* CONFIG_TCPC_INTRST_EN */
 
@@ -1145,20 +1018,9 @@ static int husb311_tcpc_deinit(struct tcpc_device *tcpc)
 	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
 #endif /* CONFIG_RT_REGMAP */
 
-#ifdef CONFIG_TCPC_SHUTDOWN_CC_DETACH
-	husb311_set_cc(tcpc, TYPEC_CC_DRP);
+	/* Never request DRP or source power on shutdown. */
 	husb311_set_cc(tcpc, TYPEC_CC_OPEN);
-
-	husb311_i2c_write8(tcpc,
-		HUSB311H_REG_I2CRST_CTRL,
-		HUSB311H_REG_I2CRST_SET(true, 4));
-
-	husb311_i2c_write8(tcpc,
-		HUSB311H_REG_INTRST_CTRL,
-		HUSB311H_REG_INTRST_SET(true, 0));
-#else
-	husb311_i2c_write8(tcpc, HUSB311H_REG_SWRESET, 1);
-#endif	/* CONFIG_TCPC_SHUTDOWN_CC_DETACH */
+	husb311_i2c_write8(tcpc, HUSB311H_REG_INTRST_CTRL, 0x80);
 #ifdef CONFIG_RT_REGMAP
 	rt_regmap_cache_reload(chip->m_dev);
 #endif /* CONFIG_RT_REGMAP */
@@ -1179,9 +1041,7 @@ static int husb311_set_msg_header(
 
 static int husb311_protocol_reset(struct tcpc_device *tcpc)
 {
-	husb311_i2c_write8(tcpc, HUSB311H_REG_PRL_FSM_RESET, 0);
-	mdelay(1);
-	husb311_i2c_write8(tcpc, HUSB311H_REG_PRL_FSM_RESET, 1);
+	/* Stock 08a05f54 has no private protocol reset. */
 	return 0;
 }
 
@@ -1190,7 +1050,7 @@ static int husb311_set_rx_enable(struct tcpc_device *tcpc, uint8_t enable)
 	int ret = 0;
 
 	if (enable)
-		ret = husb311h_set_clock_gating(tcpc, false);
+		return -EOPNOTSUPP;
 
 	if (ret == 0)
 		ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_RX_DETECT, enable);
@@ -1215,9 +1075,15 @@ static int husb311_get_message(struct tcpc_device *tcpc, uint32_t *payload,
 
 	rv = husb311_block_read(chip->client,
 			TCPC_V10_REG_RX_BYTE_CNT, 4, buf);
+	if (rv < 0)
+		return rv;
 	cnt = buf[0];
+	if (cnt < 3 || cnt > 31) {
+		tcpci_alert_status_clear(tcpc, alert_rx);
+		return -EPROTO;
+	}
 	type = buf[1];
-	*msg_head = *(uint16_t *)&buf[2];
+	*msg_head = buf[2] | ((u16)buf[3] << 8);
 
 	/* TCPC 1.0 ==> no need to subtract the size of msg_head */
 	if (rv >= 0 && cnt > 3) {
@@ -1245,9 +1111,7 @@ static int husb311_set_bist_carrier_mode(
 #ifdef CONFIG_USB_PD_RETRY_CRC_DISCARD
 static int husb311_retransmit(struct tcpc_device *tcpc)
 {
-	return husb311_i2c_write8(tcpc, TCPC_V10_REG_TRANSMIT,
-			TCPC_V10_REG_TRANSMIT_SET(
-			tcpc->pd_retry_count, TCPC_TX_SOP));
+	return -EOPNOTSUPP;
 }
 #endif
 
@@ -1262,31 +1126,7 @@ struct tcpc_transmit_packet {
 static int husb311_transmit(struct tcpc_device *tcpc,
 	enum tcpm_transmit_type type, uint16_t header, const uint32_t *data)
 {
-	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
-	int rv;
-	int data_cnt;
-	struct tcpc_transmit_packet packet;
-
-	if (type < TCPC_TX_HARD_RESET) {
-		data_cnt = sizeof(uint32_t) * PD_HEADER_CNT(header);
-
-		packet.cnt = data_cnt + sizeof(uint16_t);
-		packet.msg_header = header;
-
-		if (data_cnt > 0)
-			memcpy(packet.data, (uint8_t *) data, data_cnt);
-
-		rv = husb311_block_write(chip->client,
-				TCPC_V10_REG_TX_BYTE_CNT,
-				packet.cnt+1, (uint8_t *) &packet);
-		if (rv < 0)
-			return rv;
-	}
-
-	rv = husb311_i2c_write8(tcpc, TCPC_V10_REG_TRANSMIT,
-			TCPC_V10_REG_TRANSMIT_SET(
-			tcpc->pd_retry_count, type));
-	return rv;
+	return -EOPNOTSUPP;
 }
 
 static int husb311_set_bist_test_mode(struct tcpc_device *tcpc, bool en)
@@ -1347,36 +1187,6 @@ static struct tcpc_ops husb311_tcpc_ops = {
 #endif	/* CONFIG_USB_PD_RETRY_CRC_DISCARD */
 };
 
-static int rt_parse_dt(struct husb311_chip *chip, struct device *dev)
-{
-	struct device_node *np = NULL;
-	int ret = 0;
-
-	pr_info("%s\n", __func__);
-
-	np = of_find_node_by_name(NULL, "husb311_type_c_port0");
-	if (!np) {
-		pr_notice("%s find node husb311_type_c_port0 fail\n", __func__);
-		return -ENODEV;
-	}
-	dev->of_node = np;
-
-#if (!defined(CONFIG_MTK_GPIO) || defined(CONFIG_MTK_GPIOLIB_STAND))
-	ret = of_get_named_gpio(np, "husb311pd,intr_gpio", 0);
-	if (ret < 0) {
-		pr_err("%s no intr_gpio info\n", __func__);
-		return ret;
-	}
-	chip->irq_gpio = ret;
-#else
-	ret = of_property_read_u32(np,
-		"husb311pd,intr_gpio_num", &chip->irq_gpio);
-	if (ret < 0)
-		pr_err("%s no intr_gpio info\n", __func__);
-#endif
-	return ret < 0 ? ret : 0;
-}
-
 /*
  * In some platform pr_info may spend too much time on printing debug message.
  * So we use this function to test the printk performance.
@@ -1428,7 +1238,7 @@ static int husb311_tcpcdev_init(struct husb311_chip *chip, struct device *dev)
 {
 	struct tcpc_desc *desc;
 	struct device_node *np = dev->of_node;
-	u32 val, len;
+	u32 val;
 	const char *name = "default";
 
 	dev_info(dev, "%s\n", __func__);
@@ -1436,15 +1246,8 @@ static int husb311_tcpcdev_init(struct husb311_chip *chip, struct device *dev)
 	desc = devm_kzalloc(dev, sizeof(*desc), GFP_KERNEL);
 	if (!desc)
 		return -ENOMEM;
-	if (of_property_read_u32(np, "tcpc,role_def", &val) >= 0) {
-		if (val >= TYPEC_ROLE_NR)
-			desc->role_def = TYPEC_ROLE_DRP;
-		else
-			desc->role_def = val;
-	} else {
-		dev_info(dev, "use default Role DRP\n");
-		desc->role_def = TYPEC_ROLE_DRP;
-	}
+	/* No source policy before the charging path is validated. */
+	desc->role_def = TYPEC_ROLE_SNK;
 
 	if (of_property_read_u32(np, "tcpc,notifier_supply_num", &val) >= 0)
 		desc->notifier_supply_num = val;
@@ -1480,94 +1283,52 @@ static int husb311_tcpcdev_init(struct husb311_chip *chip, struct device *dev)
 		dev_info(dev, "use default name\n");
 	}
 
-	len = strlen(name);
-	desc->name = kzalloc(len+1, GFP_KERNEL);
+	desc->name = devm_kstrdup(dev, name, GFP_KERNEL);
 	if (!desc->name)
 		return -ENOMEM;
-
-	strlcpy((char *)desc->name, name, len+1);
 
 	chip->tcpc_desc = desc;
 
 	chip->tcpc = tcpc_device_register(dev,
 			desc, &husb311_tcpc_ops, chip);
 	if (IS_ERR_OR_NULL(chip->tcpc))
-		return -EINVAL;
+		return PTR_ERR(chip->tcpc) ?: -ENODEV;
 
 #ifdef CONFIG_USB_PD_DISABLE_PE
-	chip->tcpc->disable_pe =
-			of_property_read_bool(np, "tcpc,disable_pe");
-#endif	/* CONFIG_USB_PD_DISABLE_PE */
-
+	chip->tcpc->disable_pe = true;
+#endif
 	chip->tcpc->tcpc_flags = TCPC_FLAGS_LPM_WAKEUP_WATCHDOG |
-			TCPC_FLAGS_VCONN_SAFE5V_ONLY;
-
-	if (chip->chip_id > HUSB311H_DID_B)
-		chip->tcpc->tcpc_flags |= TCPC_FLAGS_CHECK_RA_DETACHE;
-
-#ifdef CONFIG_USB_PD_RETRY_CRC_DISCARD
-	if (chip->chip_id > RT1715_DID_D)
-		chip->tcpc->tcpc_flags |= TCPC_FLAGS_RETRY_CRC_DISCARD;
-#endif  /* CONFIG_USB_PD_RETRY_CRC_DISCARD */
-
-#ifdef CONFIG_USB_PD_REV30
-	if (chip->chip_id >= RT1715_DID_D)
-		chip->tcpc->tcpc_flags |= TCPC_FLAGS_PD_REV30;
-
-	if (chip->tcpc->tcpc_flags & TCPC_FLAGS_PD_REV30)
-		dev_info(dev, "PD_REV30\n");
-	else
-		dev_info(dev, "PD_REV20\n");
-#endif	/* CONFIG_USB_PD_REV30 */
-	chip->tcpc->tcpc_flags |= TCPC_FLAGS_ALERT_V10;
-
+		TCPC_FLAGS_VCONN_SAFE5V_ONLY | TCPC_FLAGS_ALERT_V10;
+	if (!chip->chip_id)
+		chip->tcpc->tcpc_flags |= TCPC_FLAGS_CHECK_RA_DETACHE |
+			TCPC_FLAGS_RETRY_CRC_DISCARD | TCPC_FLAGS_PD_REV30;
 	return 0;
 }
 
-#define RICHTEK_1711_VID	0x29cf
-#define RICHTEK_1711_PID	0x1711
-
-static inline int husb311h_check_revision(struct i2c_client *client)
+static int husb311h_check_revision(struct i2c_client *client)
 {
-	u16 vid, pid, did;
-	int ret;
 	u8 data = 1;
+	int ret;
 
-	ret = husb311_read_device(client, TCPC_V10_REG_VID, 2, &vid);
-	if (ret < 0) {
-		dev_err(&client->dev, "read chip ID fail\n");
-		return -EIO;
-	}
-
-	if (vid != RICHTEK_1711_VID) {
-		pr_info("%s failed, VID=0x%04x\n", __func__, vid);
-		return -ENODEV;
-	}
-
-	ret = husb311_read_device(client, TCPC_V10_REG_PID, 2, &pid);
-	if (ret < 0) {
-		dev_err(&client->dev, "read product ID fail\n");
-		return -EIO;
-	}
-
-	if (pid != RICHTEK_1711_PID) {
-		pr_info("%s failed, PID=0x%04x\n", __func__, pid);
-		return -ENODEV;
-	}
-
+	ret = p10_husb_identity(client);
+	if (ret)
+		return ret;
 	ret = husb311_write_device(client, HUSB311H_REG_SWRESET, 1, &data);
 	if (ret < 0)
 		return ret;
-
 	usleep_range(1000, 2000);
+	return p10_husb_word(client, 0x04);
+}
 
-	ret = husb311_read_device(client, TCPC_V10_REG_DID, 2, &did);
-	if (ret < 0) {
-		dev_err(&client->dev, "read device ID fail\n");
-		return -EIO;
-	}
-
-	return did;
+static void husb311_stop_irq(struct husb311_chip *chip)
+{
+	disable_irq_wake(chip->irq);
+	free_irq(chip->irq, chip);
+	kthread_flush_worker(&chip->irq_worker);
+	kthread_stop(chip->irq_worker_task);
+	cancel_delayed_work_sync(&chip->poll_work);
+	if (atomic_xchg(&chip->poll_count, 0))
+		cpu_idle_poll_ctrl(false);
 }
 
 static int husb311_i2c_probe(struct i2c_client *client,
@@ -1575,14 +1336,12 @@ static int husb311_i2c_probe(struct i2c_client *client,
 {
 	struct husb311_chip *chip;
 	int ret = 0, chip_id;
-	bool use_dt = client->dev.of_node;
+	int gpio = p10_husb_gpio(client);
 
-	pr_info("%s (%s)\n", __func__, HUSB311H_DRV_VERSION);
-	if (i2c_check_functionality(client->adapter,
-			I2C_FUNC_SMBUS_I2C_BLOCK | I2C_FUNC_SMBUS_BYTE_DATA))
-		pr_info("I2C functionality : OK...\n");
-	else
-		pr_info("I2C functionality check : failuare...\n");
+	if (gpio < 0)
+		return gpio;
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_I2C_BLOCK))
+		return -EOPNOTSUPP;
 
 	chip_id = husb311h_check_revision(client);
 	if (chip_id < 0)
@@ -1596,14 +1355,7 @@ static int husb311_i2c_probe(struct i2c_client *client,
 	if (!chip)
 		return -ENOMEM;
 
-	if (use_dt) {
-		ret = rt_parse_dt(chip, &client->dev);
-		if (ret < 0)
-			return ret;
-	} else {
-		dev_err(&client->dev, "no dts node\n");
-		return -ENODEV;
-	}
+	chip->irq_gpio = gpio;
 	chip->dev = &client->dev;
 	chip->client = client;
 	sema_init(&chip->io_lock, 1);
@@ -1612,9 +1364,11 @@ static int husb311_i2c_probe(struct i2c_client *client,
 	INIT_DELAYED_WORK(&chip->poll_work, husb311_poll_work);
 	chip->irq_wake_lock =
 		wakeup_source_register(chip->dev, "husb311h_irq_wake_lock");
-
+	if (!chip->irq_wake_lock)
+		return -ENOMEM;
 	chip->chip_id = chip_id;
-	pr_info("husb311h_chipID = 0x%0x\n", chip_id);
+	dev_info(chip->dev, "vid=0x%04x pid=0x%04x did=0x%04x\n",
+		 P10_HUSB_VID, P10_HUSB_PID, chip_id);
 
 	ret = husb311_regmap_init(chip);
 	if (ret < 0) {
@@ -1634,7 +1388,11 @@ static int husb311_i2c_probe(struct i2c_client *client,
 		goto err_irq_init;
 	}
 
-	tcpc_schedule_init_work(chip->tcpc);
+	ret = tcpc_schedule_init_work(chip->tcpc);
+	if (ret < 0) {
+		husb311_stop_irq(chip);
+		goto err_irq_init;
+	}
 	pr_info("%s probe OK!\n", __func__);
 	return 0;
 
@@ -1652,10 +1410,11 @@ static int husb311_i2c_remove(struct i2c_client *client)
 	struct husb311_chip *chip = i2c_get_clientdata(client);
 
 	if (chip) {
-		cancel_delayed_work_sync(&chip->poll_work);
+		husb311_stop_irq(chip);
 
 		tcpc_device_unregister(chip->dev, chip->tcpc);
 		husb311_regmap_deinit(chip);
+		wakeup_source_unregister(chip->irq_wake_lock);
 	}
 
 	return 0;
@@ -1694,14 +1453,12 @@ static void husb311_shutdown(struct i2c_client *client)
 {
 	struct husb311_chip *chip = i2c_get_clientdata(client);
 
-	/* Please reset IC here */
+	/* Quiesce interrupt work before reconfiguring CC on shutdown. */
 	if (chip != NULL) {
 		if (chip->irq)
 			disable_irq(chip->irq);
+		kthread_flush_worker(&chip->irq_worker);
 		tcpm_shutdown(chip->tcpc);
-	} else {
-		i2c_smbus_write_byte_data(
-			client, HUSB311H_REG_SWRESET, 0x01);
 	}
 }
 
@@ -1737,21 +1494,20 @@ static const struct dev_pm_ops husb311_pm_ops = {
 #endif /* CONFIG_PM */
 
 static const struct i2c_device_id husb311_id_table[] = {
-	{"husb311h", 0},
-	{"rt1715", 0},
-	{"rt1716", 0},
+	{"husb311", 0},
 	{},
 };
 MODULE_DEVICE_TABLE(i2c, husb311_id_table);
 
 static const struct of_device_id rt_match_table[] = {
-	{.compatible = "mediatek,usb_type_c",},
+	{ .compatible = "hynetek,husb311" },
 	{},
 };
 
 static struct i2c_driver husb311_driver = {
 	.driver = {
-		.name = "usb_type_c_husb311",
+		.name = "husb311",
+		.suppress_bind_attrs = true,
 		.owner = THIS_MODULE,
 		.of_match_table = rt_match_table,
 		.pm = HUSB311_PM_OPS,
@@ -1764,15 +1520,6 @@ static struct i2c_driver husb311_driver = {
 
 static int __init husb311_init(void)
 {
-	struct device_node *np;
-
-	pr_info("%s (%s): initializing...\n", __func__, HUSB311H_DRV_VERSION);
-	np = of_find_node_by_name(NULL, "usb_type_c");
-	if (np != NULL)
-		pr_info("usb_type_c node found...\n");
-	else
-		pr_info("usb_type_c node not found...\n");
-
 	return i2c_add_driver(&husb311_driver);
 }
 subsys_initcall(husb311_init);
@@ -1787,27 +1534,3 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Jeff Chang <jeff_chang@richtek.com>");
 MODULE_DESCRIPTION("HUSB311 TCPC Driver");
 MODULE_VERSION(HUSB311H_DRV_VERSION);
-
-/**** Release Note ****
- * 2.0.5_MTK
- * (1) Utilize rt-regmap to reduce I2C accesses
- * (2) Decrease VBUS present threshold (VBUS_CAL) by 60mV (2LSBs)
- *
- * 2.0.4_MTK
- * (1) Mask vSafe0V IRQ before entering low power mode
- * (2) Disable auto idle mode before entering low power mode
- * (3) Reset Protocol FSM and clear RX alerts twice before clock gating
- *
- * 2.0.3_MTK
- * (1) Single Rp as Attatched.SRC for Ellisys TD.4.9.4
- *
- * 2.0.2_MTK
- * (1) Replace wake_lock with wakeup_source
- * (2) Move down the shipping off
- * (3) Add support for NoRp.SRC
- * (4) Reg0x71[7] = 1'b1 to workaround unstable VDD Iq in low power mode
- * (5) Add get_alert_mask of tcpc_ops
- *
- * 2.0.1_MTK
- * First released PD3.0 Driver on MTK platform
- */
