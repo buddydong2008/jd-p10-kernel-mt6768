@@ -16,6 +16,10 @@
 #ifndef BUILD_LK
 #  include <linux/string.h>
 #  include <linux/kernel.h>
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+#include <linux/completion.h>
+extern struct completion jd_p10_first_lcm_init;
+#endif
 #endif
 
 #include "../inc/lcm_drv.h"
@@ -184,6 +188,10 @@ static void lcm_init(void)
 	push_table(NULL, init_setting_vdo, ARRAY_SIZE(init_setting_vdo), 1);
 
 	LCM_LOGI("JD_LCM K104 init done\n");
+#if defined(CONFIG_JD_P10_HX_FAST_INIT) && !defined(BUILD_LK)
+	/* Boot milestone only. This is not a live panel power indicator. */
+	complete_all(&jd_p10_first_lcm_init);
+#endif
 }
 
 static void lcm_suspend(void)

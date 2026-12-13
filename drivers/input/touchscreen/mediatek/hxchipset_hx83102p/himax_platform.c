@@ -361,6 +361,12 @@ void himax_int_enable(int enable)
 	unsigned long irqflags = 0;
 	int irqnum = ts->hx_irq;
 
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	/* No IRQ or initialized IRQ lock during early zero-flash setup. */
+	if (!ts->use_irq || irqnum <= 0)
+		return;
+#endif
+
 	spin_lock_irqsave(&ts->irq_lock, irqflags);
 	I("%s: Entering! irqnum = %d\n", __func__, irqnum);
 	if (enable == 1 && atomic_read(&ts->irq_state) == 0) {

@@ -7,6 +7,10 @@
 /*#include "himax_ic_core.h"*/
 #include "himax_inspection.h"
 #include "himax_modular_table.h"
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+#include <linux/completion.h>
+DECLARE_COMPLETION(jd_p10_first_lcm_init);
+#endif
 int jd_rn = -1, jd_rv = -1, jd_pofn = -1;
 /*rotate*/
 
@@ -1045,6 +1049,20 @@ static int i_get_FW(void)
 	return result;
 }
 
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+static bool jd_p10_panel_signalled(void)
+{
+	/* Do not wait forever on boot paths where LK keeps the display on. */
+	if (wait_for_completion_timeout(&jd_p10_first_lcm_init,
+					msecs_to_jiffies(4000))) {
+		pr_info("JD_HX first LCM init seen, skipping sampler\n");
+		return true;
+	}
+	pr_warn("JD_HX no LCM signal, using legacy sampler\n");
+	return false;
+}
+#endif
+
 static int i_update_FW(void)
 {
 #if !defined(HX_ZERO_FLASH)
@@ -1053,7 +1071,9 @@ static int i_update_FW(void)
 #endif
 	int8_t result = 0;
 
+#ifndef CONFIG_JD_P10_HX_FAST_INIT
 	himax_int_enable(0);
+#endif
 
 #if defined(HX_ZERO_FLASH)
 
@@ -1065,9 +1085,20 @@ static int i_update_FW(void)
 	pr_err("JD_K30 zf enter size=%d\n", hxfw ? (int)hxfw->size : -1);
 	g_core_fp.fp_firmware_update_0f(hxfw);
 	pr_err("JD_K52 zf ret done (no reload_disable)\n");
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	if (!g_core_fp.fp_power_on_init)
+		return -ENODEV;
+	private_ts->jd_reload_ok = false;
+#endif
 
 	if (g_core_fp.fp_power_on_init) {
 		g_core_fp.fp_power_on_init();
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+		if (!private_ts->jd_reload_ok) {
+			pr_err("JD_HX boot reload timed out\n");
+			return -ETIMEDOUT;
+		}
+#endif
 		pr_err("JD_K30 power_on_init done\n");
 		{
 		uint8_t a1[4] = {0x94, 0x72, 0x00, 0x10};
@@ -1092,6 +1123,10 @@ static int i_update_FW(void)
 		g_core_fp.fp_calc_touch_data_size();
 	extern unsigned int himax_tpd_int_gpio_number;
 		pr_err("JD_K56 init before sampler done\n");
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	if (jd_p10_panel_signalled())
+		return 1;
+#endif
 	{
 		int jd_i;
 		int jd_fc, jd_fcprev = -1;
@@ -1181,7 +1216,9 @@ update_retry:
 	}
 #endif
 
+#ifndef CONFIG_JD_P10_HX_FAST_INIT
 	himax_int_enable(1);
+#endif
 
 	return result;
 }
@@ -2885,12 +2922,16 @@ static void himax_boot_upgrade(struct work_struct *work)
 		goto SKIP_UPDATE_FW;
 
 UPDATE_FW:
-	if (i_update_FW() <= 0)
+	if (i_update_FW() <= 0) {
 		E("%s: Update FW fail\n", __func__);
-	else
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+		goto SKIP_UPDATE_FW;
+#endif
+	} else {
 		I("%s: Update FW success\n", __func__);
-		g_boot_upgrade_flag = 0;
-		pr_err("JD_K96 cleared boot_upgrade_flag -> local_init keeps IRQ enabled\n");
+	}
+	g_boot_upgrade_flag = 0;
+	pr_err("JD_K96 cleared boot_upgrade_flag -> local_init keeps IRQ enabled\n");
 
 SKIP_UPDATE_FW:
 	if (fw_sts == NO_ERR)
@@ -3113,6 +3154,16 @@ found_hx_chip:
 		goto err_boot_upgrade_wq_failed;
 	}
 	INIT_DELAYED_WORK(&ts->work_boot_upgrade, himax_boot_upgrade);
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	/* Synchronous zero-flash boot. No queued second owner and no IRQ
+	 * until the input devices and irq_lock have been initialized.
+	 */
+	himax_boot_upgrade(&ts->work_boot_upgrade.work);
+	if (g_boot_upgrade_flag) {
+		err = -EIO;
+		goto err_jd_boot;
+	}
+#else
 	queue_delayed_work(ts->himax_boot_upgrade_wq, &ts->work_boot_upgrade,
 			msecs_to_jiffies(2000));
 #if defined(HX_ZERO_FLASH)
@@ -3125,6 +3176,7 @@ found_hx_chip:
 		himax_boot_upgrade(&ts->work_boot_upgrade.work);
 		pr_err("JD_K40 boot_upgrade inline in probe done\n");
 	}
+#endif
 #endif
 #endif
 
@@ -3209,6 +3261,10 @@ found_hx_chip:
 
 	if (!ts->hx_irq)
 		himax_ts_register_interrupt();
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	pr_info("JD_HX input registered irq=%d use_irq=%d enabled=%d\n",
+		ts->hx_irq, ts->use_irq, ts->irq_enabled);
+#endif
 
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_DEBUG)
 	if (himax_debug_init())
@@ -3242,6 +3298,9 @@ err_create_ts_resume_wq_failed:
 #endif
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+err_jd_boot:
+#endif
 	cancel_delayed_work_sync(&ts->work_boot_upgrade);
 	destroy_workqueue(ts->himax_boot_upgrade_wq);
 err_boot_upgrade_wq_failed:

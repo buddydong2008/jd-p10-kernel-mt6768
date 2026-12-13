@@ -578,9 +578,15 @@ static void himax_mcu_suspend_ic_action(void)
 
 static void himax_mcu_power_on_init(void)
 {
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	int read_ret;
+#endif
 	uint8_t data[4] = {0};
 	uint8_t retry = 0;
 
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	private_ts->jd_reload_ok = false;
+#endif
 	/*RawOut select initial*/
 	g_core_fp.fp_register_write(pfw_op->addr_raw_out_sel,
 		sizeof(pfw_op->data_clear), pfw_op->data_clear, 0);
@@ -601,15 +607,29 @@ static void himax_mcu_power_on_init(void)
 	I("%s: waiting for FW reload done", __func__);
 
 	while (retry++ < 30) {
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+		read_ret = g_core_fp.fp_register_read(
+			pdriver_op->addr_fw_define_2nd_flash_reload,
+			DATA_LEN_4, data, 0);
+		if (read_ret != NO_ERR) {
+			pr_warn_ratelimited("JD_HX reload read error=%d\n", read_ret);
+			usleep_range(10000, 11000);
+			continue;
+		}
+#else
 		g_core_fp.fp_register_read(
 			pdriver_op->addr_fw_define_2nd_flash_reload,
 			DATA_LEN_4, data, 0);
+#endif
 
 		pr_err("JD_HANDSHAKE retry=%d 72C0=%02X %02X %02X %02X\n", retry, data[0], data[1], data[2], data[3]);
 		/* use all 4 bytes to compare */
 		if ((data[3] == 0x00 && data[2] == 0x00 &&
 			data[1] == 0x72 && data[0] == 0xC0)) {
 			pr_err("JD_HANDSHAKE DONE retry=%d\n", retry);
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+			private_ts->jd_reload_ok = true;
+#endif
 			break;
 		}
 		I("%s: wait reload done %d times\n", __func__, retry);

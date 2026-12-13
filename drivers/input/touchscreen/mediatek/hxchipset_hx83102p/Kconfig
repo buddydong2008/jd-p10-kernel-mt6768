@@ -167,3 +167,12 @@ config HMX_DB
 	if you want to use INSPECT, you must set the config.
 	If unsure, not set it.
 	there are some chip type in the code of Himax touch.
+
+config JD_P10_HX_FAST_INIT
+	bool "JD P10 HX83102E: wait for the BOE panel instead of diagnostic sampling"
+	depends on TOUCHSCREEN_HIMAX_CHIPSET && TOUCHSCREEN_HIMAX_COMMON=y
+	depends on TOUCHSCREEN_HIMAX_IC_HX83102=y && TOUCHSCREEN_HIMAX_EMBEDDED_FIRMWARE
+	help
+	  For the JD P10 SPI/BOE panel only. Check the firmware handshake,
+	  wait for the first LCM init table, then register input before IRQ.
+	  If the panel signal is absent, retain the long diagnostic sampler.

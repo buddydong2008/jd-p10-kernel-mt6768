@@ -397,6 +397,9 @@ struct himax_report_data {
 };
 
 struct himax_ts_data {
+#ifdef CONFIG_JD_P10_HX_FAST_INIT
+	bool jd_reload_ok;
+#endif
 	bool initialized;
 	bool suspended;
 	int notouch_frame;
