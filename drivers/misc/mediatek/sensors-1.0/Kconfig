@@ -18,3 +18,24 @@ config JD_P10_SENSOR_ID
 	  For a JD P10 engineering build only. Read ID registers on
 	  unbound sensor nodes. This does not provide sensor events.
 	  Do not enable alongside functional drivers.
+
+config JD_P10_MIR3DA
+	bool "JD P10 experimental MIR3DA accelerometer"
+	depends on MACH_MT6768 && I2C=y && OF && MTK_SENSOR_SUPPORT=y && MTK_HWMON
+	depends on MTK_SENSOR_ARCHITECTURE = "1.0" && CUSTOM_KERNEL_ACCELEROMETER
+	depends on !CUSTOM_KERNEL_ACCELGYRO && !MTK_MC3410_I2C && !MTK_ACCELHUB
+	default n
+	help
+	  JD P10 only. Probe reads both IDs. Enabling acceleration performs
+	  sensor reset and register writes. MTK polling, no factory calibration.
+
+config JD_P10_STK_ALS_TEST
+	bool "JD P10 experimental STK3X3X ambient light polling"
+	depends on MACH_MT6768 && I2C=y && OF && MTK_SENSOR_SUPPORT=y && MTK_HWMON
+	depends on MTK_SENSOR_ARCHITECTURE = "1.0" && CUSTOM_KERNEL_ALSPS
+	depends on !CUSTOM_KERNEL_ALS && !MTK_ALSPSHUB && !MTK_STK3X1X_NEW
+	depends on !MTK_LTR303 && !MTK_LTR559 && !MTK_CM36558
+	default n
+	help
+	  JD P10 only. Read PID/VID at probe. Only an explicit ALS enable
+	  configures ALSCTRL and STATE. No proximity, LED, IRQ or reset.
