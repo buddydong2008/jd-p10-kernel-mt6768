@@ -527,10 +527,11 @@ int _charger_manager_set_input_current_limit(struct charger_manager *info,
 
 		if (info->data.parallel_vbus) {
 			if (idx == TOTAL_CHARGER) {
+#ifdef CONFIG_CHARGER_SGM415XX
+				return -EOPNOTSUPP;
+#endif
 				if (!info->usb_psy)
 					return -ENODEV;
-				if (IS_ENABLED(CONFIG_CHARGER_SGM415XX))
-					return -EOPNOTSUPP;
 				info->chg1_data.thermal_input_current_limit =
 					input_current;
 				info->chg2_data.thermal_input_current_limit =
@@ -936,11 +937,13 @@ int charger_manager_set_prop_system_temp_level(int temp_level)
 	int thermal_icl_ua = 0;
 	bool is_cn = false;
 
+#ifdef CONFIG_CHARGER_SGM415XX
+	if (pinfo)
+		return -EOPNOTSUPP;
+#endif
 	if (!pinfo || !pinfo->usb_psy)
 		return -ENODEV;
 	/* Passive SGM cannot apply a thermal limit. Leave all state intact. */
-	if (IS_ENABLED(CONFIG_CHARGER_SGM415XX))
-		return -EOPNOTSUPP;
 	pcba_to_thermal = get_huaqin_pcba_config();
 #if defined(TARGET_PRODUCT_LANCELOT) || defined(TARGET_PRODUCT_SHIVA)
 	if (pcba_to_thermal == PCBA_J19_MP_CN)
@@ -2304,6 +2307,10 @@ static int charger_routine_thread(void *arg)
 		if (cable != jd_p10_cable_state())
 			cable = -EAGAIN;
 		is_charger_on = jd_p10_manage(info, cable, source);
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+		jd_p10_publish(cable, source, info->charger_thread_polling,
+			       info->jd_session);
+#endif
 #else
 		is_charger_on = mtk_is_charger_on(info);
 #endif
@@ -4436,11 +4443,13 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	info->chg1_consumer =
 		charger_manager_get_by_name(&pdev->dev, "charger_port1");
+#ifndef CONFIG_CHARGER_SGM415XX
 	info->usb_psy = power_supply_get_by_name("usb");
 	if (!info->usb_psy) {
 		chr_err("%s: get power supply failed\n", __func__);
 	}
 
+#endif
 	if (info->chg1_consumer != NULL &&
 	    boot_mode != KERNEL_POWER_OFF_CHARGING_BOOT &&
 	    boot_mode != LOW_POWER_OFF_CHARGING_BOOT)

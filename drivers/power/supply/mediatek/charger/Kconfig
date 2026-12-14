@@ -247,6 +247,14 @@ config CHARGER_SGM415XX
 	  No charge control, thermal policy, watchdog, OTG or DP/DM writes.
 	  Do not use as the charge controller in a production build.
 
+config JD_P10_P0_SUPPLIES
+	bool "JD P10 passive CHRDET power supply views"
+	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311
+	help
+	  Expose a limited diagnostic view of cable, primary and USB state.
+	  No TCPC, charging control, PD policy or temperature control.
+	  For isolated tests only. Keep disabled on production kernels.
+
 config LOAD_SWITCH_RT9750
 	bool "Load Switch Driver for Richtek RT9750"
 	depends on MTK_CHARGER

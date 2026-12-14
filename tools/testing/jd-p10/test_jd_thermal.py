@@ -55,7 +55,12 @@ int main(void) {
  info.chg1_data.thermal_input_current_limit=91;
  info.chg2_data.thermal_input_current_limit=92;
  for (int i=0;i<2;i++) {
-  int err=i ? -EOPNOTSUPP : -ENODEV;
+#ifdef CONFIG_CHARGER_SGM415XX
+  int err=-EOPNOTSUPP;
+#else
+  int err=-ENODEV;
+  if(i) break;
+#endif
   info.usb_psy=i ? &usb : NULL;
   assert(charger_manager_set_prop_system_temp_level(3)==err);
   assert(_charger_manager_set_input_current_limit(&info,TOTAL_CHARGER,100)==err);
@@ -68,6 +73,7 @@ int main(void) {
 code = pre + src[src.index('#define DUAL_CHG_VOLT_PD'):src.index('int charger_manager_set_input_current_limit(')] + func(src,'int charger_manager_set_prop_system_temp_level(') + post
 with tempfile.TemporaryDirectory() as t:
     binary = t+'/thermal'
-    subprocess.run(shlex.split(os.environ.get('CC','cc')) + ['-include','stddef.h','-DENOTSUPP=524','-std=c11','-x','c','-','-o',binary],input=code.encode(),check=True)
-    subprocess.run([binary],check=True)
+    for case in (code, code.replace('#define CONFIG_CHARGER_SGM415XX 1','')):
+        subprocess.run(shlex.split(os.environ.get('CC','cc')) + ['-include','stddef.h','-DENOTSUPP=524','-std=c11','-x','c','-','-o',binary],input=case.encode(),check=True)
+        subprocess.run([binary],check=True)
 print('PASS missing manager/supply, passive mode, no mutation, battery error propagation')

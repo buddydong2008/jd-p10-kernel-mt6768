@@ -9,6 +9,9 @@
 int jd_p10_cable_state(void);
 int jd_p10_source_type(void);
 void jd_p10_charger_kick(void);
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+void jd_p10_publish(int cable, int type, bool polling, bool session);
+#endif
 #endif
 
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)

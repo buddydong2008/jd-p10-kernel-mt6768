@@ -969,6 +969,191 @@ static int mt6370_psy_notifier(struct notifier_block *nb,
 }
 #endif
 
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+/* The manager owns classification. Readers never start detection or touch I2C. */
+#define JD_NO_SAMPLE (-1)
+#define JD_UNPLUGGED (-2)
+#define JD_SOURCE_ERROR (-3)
+static DEFINE_MUTEX(jd_supply_lock);
+static struct mt_charger *jd_owner;
+static int jd_state = JD_NO_SAMPLE;
+static u64 jd_passes;
+static int jd_cable = -EAGAIN, jd_source;
+static bool jd_polling, jd_session;
+
+static int jd_classify(int cable, int type)
+{
+	if (cable < 0)
+		return JD_NO_SAMPLE;
+	if (!cable)
+		return JD_UNPLUGGED;
+	if (type < 0)
+		return JD_SOURCE_ERROR;
+	switch (type) {
+	case STANDARD_HOST:
+	case CHARGING_HOST:
+	case STANDARD_CHARGER:
+		return type;
+	default:
+		return CHARGER_UNKNOWN;
+	}
+}
+
+void jd_p10_publish(int cable, int type, bool polling, bool session)
+{
+	int state = jd_classify(cable, type);
+
+	mutex_lock(&jd_supply_lock);
+	jd_passes++;
+	jd_cable = cable;
+	jd_source = type;
+	jd_polling = polling;
+	jd_session = session;
+	if (jd_state != state) {
+		WRITE_ONCE(jd_state, state);
+		if (jd_owner) {
+			power_supply_changed(jd_owner->chg_psy);
+			power_supply_changed(jd_owner->usb_psy);
+			power_supply_changed(jd_owner->ac_psy);
+		}
+	}
+	mutex_unlock(&jd_supply_lock);
+}
+
+static ssize_t p0_session_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	ssize_t n;
+
+	mutex_lock(&jd_supply_lock);
+	n = scnprintf(buf, PAGE_SIZE,
+		      "passes=%llu cable=%d source=%d polling=%d session=%d\n",
+		      jd_passes, jd_cable, jd_source, jd_polling, jd_session);
+	mutex_unlock(&jd_supply_lock);
+	return n;
+}
+static DEVICE_ATTR(p0_session, 0400, p0_session_show, NULL);
+
+static enum power_supply_property jd_online[] = { POWER_SUPPLY_PROP_ONLINE };
+static enum power_supply_property jd_present[] = { POWER_SUPPLY_PROP_PRESENT };
+static enum power_supply_property jd_usb_props[] = {
+	POWER_SUPPLY_PROP_ONLINE, POWER_SUPPLY_PROP_USB_TYPE,
+};
+static enum power_supply_usb_type jd_usb_types[] = {
+	POWER_SUPPLY_USB_TYPE_UNKNOWN, POWER_SUPPLY_USB_TYPE_SDP,
+	POWER_SUPPLY_USB_TYPE_CDP, POWER_SUPPLY_USB_TYPE_DCP,
+};
+
+static int jd_get_property(struct power_supply *psy,
+			   enum power_supply_property prop,
+			   union power_supply_propval *val)
+{
+	struct mt_charger *mt = power_supply_get_drvdata(psy);
+	struct charger_device *primary;
+	int state = READ_ONCE(jd_state);
+
+	if (psy->desc == &mt->main_desc) {
+		if (prop != POWER_SUPPLY_PROP_PRESENT)
+			return -EINVAL;
+		primary = get_charger_by_name("primary_chg");
+		val->intval = !!primary;
+		if (primary)
+			put_device(&primary->dev);
+		return 0;
+	}
+	if (prop == POWER_SUPPLY_PROP_USB_TYPE && psy->desc == &mt->usb_desc) {
+		switch (state) {
+		case STANDARD_HOST:
+			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
+			break;
+		case CHARGING_HOST:
+			val->intval = POWER_SUPPLY_USB_TYPE_CDP;
+			break;
+		case STANDARD_CHARGER:
+			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
+			break;
+		default:
+			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		}
+		return 0;
+	}
+	if (prop != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
+	if (state == JD_NO_SAMPLE)
+		return -ENODATA;
+	if (psy->desc == &mt->chg_desc)
+		val->intval = state != JD_UNPLUGGED;
+	else if (state == JD_SOURCE_ERROR || state == CHARGER_UNKNOWN)
+		return -ENODATA;
+	else if (psy->desc == &mt->ac_desc)
+		val->intval = state == STANDARD_CHARGER;
+	else
+		val->intval = state == STANDARD_HOST || state == CHARGING_HOST;
+	return 0;
+}
+
+static int jd_register_supplies(struct platform_device *pdev,
+				struct mt_charger *mt)
+{
+	struct device *dev = &pdev->dev;
+	struct {
+		struct power_supply_desc *desc;
+		struct power_supply **out;
+		const char *name;
+		enum power_supply_type type;
+		enum power_supply_property *props;
+		unsigned int count;
+	} entries[] = {
+		{ &mt->chg_desc, &mt->chg_psy, "charger", POWER_SUPPLY_TYPE_UNKNOWN,
+		  jd_online, ARRAY_SIZE(jd_online) },
+		{ &mt->ac_desc, &mt->ac_psy, "ac", POWER_SUPPLY_TYPE_MAINS,
+		  jd_online, ARRAY_SIZE(jd_online) },
+		{ &mt->main_desc, &mt->main_psy, "main", POWER_SUPPLY_TYPE_UNKNOWN,
+		  jd_present, ARRAY_SIZE(jd_present) },
+		{ &mt->usb_desc, &mt->usb_psy, "usb", POWER_SUPPLY_TYPE_USB,
+		  jd_usb_props, ARRAY_SIZE(jd_usb_props) },
+	};
+	struct power_supply_config cfg = { .drv_data = mt };
+	unsigned int i;
+	int ret;
+
+	mt->usb_desc.usb_types = jd_usb_types;
+	mt->usb_desc.num_usb_types = ARRAY_SIZE(jd_usb_types);
+	for (i = 0; i < ARRAY_SIZE(entries); i++) {
+		struct power_supply_desc *desc = entries[i].desc;
+		struct power_supply *psy;
+
+		desc->name = entries[i].name;
+		desc->type = entries[i].type;
+		desc->properties = entries[i].props;
+		desc->num_properties = entries[i].count;
+		desc->get_property = jd_get_property;
+		psy = devm_power_supply_register(dev, desc, &cfg);
+		if (IS_ERR(psy))
+			return PTR_ERR(psy);
+		*entries[i].out = psy;
+	}
+	ret = device_create_file(dev, &dev_attr_p0_session);
+	if (ret)
+		return ret;
+	platform_set_drvdata(pdev, mt);
+	mutex_lock(&jd_supply_lock);
+	jd_owner = mt;
+	mutex_unlock(&jd_supply_lock);
+	jd_p10_charger_kick();
+	return 0;
+}
+
+static void jd_unregister_supplies(struct platform_device *pdev)
+{
+	mutex_lock(&jd_supply_lock);
+	jd_owner = NULL;
+	mutex_unlock(&jd_supply_lock);
+	device_remove_file(&pdev->dev, &dev_attr_p0_session);
+	/* devres releases the supplies before their embedded descriptors. */
+}
+#endif
+
 static int mt_charger_probe(struct platform_device *pdev)
 {
 	int ret = 0;
@@ -994,6 +1179,20 @@ static int mt_charger_probe(struct platform_device *pdev)
 	mt_chg->chg_online = false;
 	mt_chg->chg_type = CHARGER_UNKNOWN;
 	mt_chg->chg1_dev = NULL;
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+	return jd_register_supplies(pdev, mt_chg);
+#elif defined(CONFIG_TCPC_CLASS) && defined(CONFIG_CHARGER_SGM415XX)
+	/* Native path requires a real port. Avoid transient supply publication
+	 * on each deferred probe. Leave the native notifier lookup intact.
+	 */
+	{
+		struct tcpc_device *port = tcpc_dev_get_by_name("type_c_port0");
+
+		if (!port)
+			return -EPROBE_DEFER;
+		put_device(&port->dev);
+	}
+#endif
 #ifdef CONFIG_MTK_REVERSE_CHG_ENABLE
 	reverse_pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR(reverse_pinctrl)) {
@@ -1207,6 +1406,10 @@ static int mt_charger_remove(struct platform_device *pdev)
 	struct mt_charger *mt_charger = platform_get_drvdata(pdev);
 	struct chg_type_info *cti = mt_charger->cti;
 
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+	jd_unregister_supplies(pdev);
+	return 0;
+#endif
 	power_supply_unregister(mt_charger->chg_psy);
 	power_supply_unregister(mt_charger->ac_psy);
 	power_supply_unregister(mt_charger->usb_psy);
