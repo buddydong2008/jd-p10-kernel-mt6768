@@ -157,6 +157,30 @@ enum wmt_init_status {
 	WMT_INIT_DONE,
 };
 static INT32 gWmtInitStatus = WMT_INIT_NOT_START;
+
+#ifdef CONFIG_JD_P10_WMT_MODULE_EMI
+/* No ioctl, radio power request, or open of the WMT character device. */
+static int jd_wmt_state_get(char *buf, const struct kernel_param *kp)
+{
+	switch (READ_ONCE(gWmtInitStatus)) {
+	case WMT_INIT_NOT_START:
+		return scnprintf(buf, PAGE_SIZE, "not_started\n");
+	case WMT_INIT_START:
+		return scnprintf(buf, PAGE_SIZE, "starting\n");
+	case WMT_INIT_DONE:
+		return scnprintf(buf, PAGE_SIZE, "done\n");
+	default:
+		return -EIO;
+	}
+}
+
+static const struct kernel_param_ops jd_wmt_state_ops = {
+	.get = jd_wmt_state_get,
+};
+module_param_cb(jd_wmt_state, &jd_wmt_state_ops, NULL, 0400);
+MODULE_PARM_DESC(jd_wmt_state, "JD P10 WMT init state, independent of vendor ready property");
+#endif
+
 static wait_queue_head_t gWmtInitWq;
 #ifdef CONFIG_MTK_COMBO_COMM_APO
 UINT32 always_pwr_on_flag = 1;
