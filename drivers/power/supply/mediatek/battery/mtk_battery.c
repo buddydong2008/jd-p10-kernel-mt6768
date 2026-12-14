@@ -720,7 +720,7 @@ static int battery_set_property(struct power_supply *psy,
 		charger_manager_set_input_suspend(val->intval);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
-		charger_manager_set_prop_system_temp_level(val->intval);
+		rc = charger_manager_set_prop_system_temp_level(val->intval);
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
 		force_temp = val->intval;

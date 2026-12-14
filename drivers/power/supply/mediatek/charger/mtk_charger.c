@@ -522,14 +522,18 @@ int _charger_manager_set_input_current_limit(struct charger_manager *info,
 
 		if (info->data.parallel_vbus) {
 			if (idx == TOTAL_CHARGER) {
+				if (!info->usb_psy)
+					return -ENODEV;
+				if (IS_ENABLED(CONFIG_CHARGER_SGM415XX))
+					return -EOPNOTSUPP;
 				info->chg1_data.thermal_input_current_limit =
 					input_current;
 				info->chg2_data.thermal_input_current_limit =
 					input_current;
 
-			if (mtk_pe20_get_is_enable(pinfo) && mtk_pe20_get_is_connect(pinfo))
+			if (mtk_pe20_get_is_enable(info) && mtk_pe20_get_is_connect(info))
 				dual_chg_current_min = DUAL_CHG_CURRENT_MIN_PE2;
-			else if (pinfo->usb_psy->desc->type == POWER_SUPPLY_TYPE_USB_DCP)
+			else if (info->usb_psy->desc->type == POWER_SUPPLY_TYPE_USB_DCP)
 				dual_chg_current_min = DUAL_CHG_CURRENT_MAX;
 
 			if (dual_chg_current_min <= input_current &&
@@ -571,8 +575,10 @@ int charger_manager_set_input_current_limit(struct charger_consumer *consumer,
 {
 	struct charger_manager *info = consumer->cm;
 
-	_charger_manager_set_input_current_limit(info, idx, input_current);
-	return -EBUSY;
+	int ret;
+
+	ret = _charger_manager_set_input_current_limit(info, idx, input_current);
+	return ret < 0 ? ret : -EBUSY;
 }
 
 #if 0
@@ -920,13 +926,16 @@ int charger_manager_get_prop_system_temp_level_max(void)
 	return pinfo->system_temp_level_max;
 }
 
-void charger_manager_set_prop_system_temp_level(int temp_level)
+int charger_manager_set_prop_system_temp_level(int temp_level)
 {
 	int thermal_icl_ua = 0;
 	bool is_cn = false;
 
-	if (pinfo == NULL)
-		return ;
+	if (!pinfo || !pinfo->usb_psy)
+		return -ENODEV;
+	/* Passive SGM cannot apply a thermal limit. Leave all state intact. */
+	if (IS_ENABLED(CONFIG_CHARGER_SGM415XX))
+		return -EOPNOTSUPP;
 	pcba_to_thermal = get_huaqin_pcba_config();
 #if defined(TARGET_PRODUCT_LANCELOT) || defined(TARGET_PRODUCT_SHIVA)
 	if (pcba_to_thermal == PCBA_J19_MP_CN)
@@ -986,7 +995,7 @@ void charger_manager_set_prop_system_temp_level(int temp_level)
 
 	// charger_manager_set_charging_current_thermal_limit(pinfo,
 	// 		MAIN_CHARGER, thermal_icl_ua);
-	_charger_manager_set_input_current_limit(pinfo,
+	return _charger_manager_set_input_current_limit(pinfo,
 			MAIN_CHARGER, thermal_icl_ua);
 }
 
