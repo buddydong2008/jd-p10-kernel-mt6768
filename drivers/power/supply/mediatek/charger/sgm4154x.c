@@ -4,6 +4,7 @@
  * settings or claiming the charge-enable line. No charge policy here.
  */
 #include <linux/i2c.h>
+#include <linux/timekeeping.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of_gpio.h>
@@ -25,6 +26,15 @@ extern int hw_charging_get_charger_type(void);
 #define SGM_PG		BIT(2)
 #define SGM_VBUS_GD	BIT(7)
 
+/* All ring accesses are serialized by io_lock. No additional bus traffic. */
+#define SGM_EVENTS 64
+struct sgm_event {
+	u64 ns;
+	unsigned int irq;
+	int value;
+	u8 reg;
+};
+
 struct sgm4154x {
 	struct i2c_client *client;
 	struct power_supply *psy;
@@ -32,6 +42,11 @@ struct sgm4154x {
 	struct mutex io_lock;
 	unsigned int irq_count, latch_errors;
 	int history, live, detection;
+	struct sgm_event events[SGM_EVENTS];
+	u64 recorded;
+	int previous[3];
+	unsigned int previous_irq[3];
+	u8 seen;
 };
 
 static bool sgm_supported(u8 id)
@@ -106,10 +121,49 @@ static int sgm_phase(u8 status)
 	return sgm_sink(status) ? (status >> 3) & 3 : 0;
 }
 
+static void sgm_record(struct sgm4154x *sgm, u8 reg, int value)
+{
+	struct sgm_event *e;
+	int idx;
+
+	switch (reg) {
+	case SGM_STATUS:
+		idx = 0;
+		break;
+	case SGM_VBUS:
+		idx = 1;
+		break;
+	case SGM_IIN:
+		idx = 2;
+		break;
+	case 14:
+		/* The existing capture consumes REG0E once. Keep every sample. */
+		idx = -1;
+		break;
+	default:
+		return;
+	}
+
+	if (idx >= 0) {
+		if ((sgm->seen & BIT(idx)) && sgm->previous[idx] == value &&
+		    sgm->previous_irq[idx] == sgm->irq_count)
+			return;
+		sgm->seen |= BIT(idx);
+		sgm->previous[idx] = value;
+		sgm->previous_irq[idx] = sgm->irq_count;
+	}
+	e = &sgm->events[sgm->recorded++ % SGM_EVENTS];
+	e->ns = ktime_get_boottime_ns();
+	e->irq = sgm->irq_count;
+	e->reg = reg;
+	e->value = value;
+}
+
 static int sgm_read_locked(struct sgm4154x *sgm, u8 reg)
 {
 	int ret = i2c_smbus_read_byte_data(sgm->client, reg);
 
+	sgm_record(sgm, reg, ret);
 	if (ret < 0)
 		dev_err_ratelimited(&sgm->client->dev,
 				    "read %02x failed: %d\n", reg, ret);
@@ -353,8 +407,36 @@ static ssize_t p0_snapshot_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(p0_snapshot);
 
+/* Header = total kept. Rows = boottime_ns irq register_hex result_decimal. */
+static ssize_t p0_history_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	const struct sgm_event *e;
+	u64 first, total;
+	unsigned int i, kept;
+	ssize_t n;
+
+	/* Longest row is 47 bytes, header is at most 24. */
+	BUILD_BUG_ON(24 + SGM_EVENTS * 48 > PAGE_SIZE);
+	mutex_lock(&sgm->io_lock);
+	total = sgm->recorded;
+	kept = min_t(u64, total, SGM_EVENTS);
+	first = total - kept;
+	n = scnprintf(buf, PAGE_SIZE, "%llu %u\n", total, kept);
+	for (i = 0; i < kept; i++) {
+		e = &sgm->events[(first + i) % SGM_EVENTS];
+		n += scnprintf(buf + n, PAGE_SIZE - n, "%llu %u %02x %d\n",
+			       e->ns, e->irq, e->reg, e->value);
+	}
+	mutex_unlock(&sgm->io_lock);
+	return n;
+}
+static DEVICE_ATTR(p0_history, 0400, p0_history_show, NULL);
+
 static void sgm_remove_snapshot(void *dev)
 {
+	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
 }
 
@@ -458,6 +540,10 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = devm_add_action_or_reset(dev, sgm_remove_snapshot, dev);
 	if (ret)
 		return ret;
+
+	ret = device_create_file(dev, &dev_attr_p0_history);
+	if (ret)
+		dev_warn(dev, "p0_history unavailable: %d\n", ret);
 
 	/* Publish the primary only after the IRQ and supply are ready. */
 	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,
