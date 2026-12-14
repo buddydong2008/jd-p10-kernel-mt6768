@@ -1293,6 +1293,12 @@ bool pmic_chrdet_status(void)
 
 enum charger_type mt_get_charger_type(void)
 {
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	extern int hw_charging_get_charger_type(void);
+
+	/* SGM4154x is the active charger class; mt-charger defers without TCPC. */
+	return (enum charger_type)hw_charging_get_charger_type();
+#else
 	struct mt_charger *mtk_chg;
 	struct power_supply *psy = power_supply_get_by_name("charger");
 
@@ -1302,10 +1308,15 @@ enum charger_type mt_get_charger_type(void)
 	}
 	mtk_chg = power_supply_get_drvdata(psy);
 	return mtk_chg->chg_type;
+#endif
 }
 
 bool mt_charger_plugin(void)
 {
+#if defined(CONFIG_JD_P10_USB_CHRDET)
+	/* Cable presence is owned by the CHRDET polling role. */
+	return jd_p10_cable_present();
+#else
 	struct mt_charger *mtk_chg;
 	struct power_supply *psy = power_supply_get_by_name("charger");
 	struct chg_type_info *cti;
@@ -1319,6 +1330,7 @@ bool mt_charger_plugin(void)
 	pr_info("%s plugin:%d\n", __func__, cti->plugin);
 
 	return cti->plugin;
+#endif
 }
 
 static s32 __init mt_charger_det_init(void)
