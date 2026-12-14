@@ -97,9 +97,34 @@ static int chrdet_inform_psy_changed(enum charger_type chg_type,
 }
 
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+#include <linux/jd_p10_cable.h>
+
+/* Sleepable. Preserve errors for the manager, never for the legacy enum. */
+int jd_p10_source_type(void)
+{
+	struct charger_device *primary;
+	int type;
+
+	/* P0: a fresh lookup also works after a deferred I2C probe. */
+	primary = get_charger_by_name("primary_chg");
+	if (!primary)
+		return -ENODEV;
+	mutex_lock(&primary->ops_lock);
+	type = charger_dev_get_ext_chgtyp(primary);
+	mutex_unlock(&primary->ops_lock);
+	put_device(&primary->dev);
+
+	return type;
+}
+#endif
+
 int hw_charging_get_charger_type(void)
 {
 #if defined(CONFIG_CHARGER_SGM415XX)
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	int type = jd_p10_source_type();
+#else
 	struct charger_device *primary;
 	int type;
 
@@ -112,6 +137,7 @@ int hw_charging_get_charger_type(void)
 	mutex_unlock(&primary->ops_lock);
 	put_device(&primary->dev);
 
+#endif
 	switch (type) {
 	case STANDARD_HOST:
 	case CHARGING_HOST:

@@ -640,6 +640,23 @@ static int jd_p1_data_port(struct mtk_extcon_info *info, unsigned int *present)
 
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 /* Only promote a stable sample. Do not touch the role between edges. */
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+static int jd_sampled_cable = -EAGAIN;
+
+int jd_p10_cable_state(void)
+{
+	return READ_ONCE(jd_sampled_cable);
+}
+
+static void jd_p10_set_sample(int state)
+{
+	if (READ_ONCE(jd_sampled_cable) == state)
+		return;
+	WRITE_ONCE(jd_sampled_cable, state);
+	jd_p10_charger_kick();
+}
+#endif
+
 static void jd_p10_detect(struct work_struct *work)
 {
 	struct mtk_extcon_info *extcon =
@@ -657,6 +674,9 @@ static void jd_p10_detect(struct work_struct *work)
 #endif
 	if (ret) {
 		extcon->jd_sample = -1;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+		jd_p10_set_sample(-EIO);
+#endif
 		if (ret != -EAGAIN)
 			dev_warn_ratelimited(extcon->dev, "JD_USB sample %d\n", ret);
 		goto rearm;
@@ -670,6 +690,9 @@ static void jd_p10_detect(struct work_struct *work)
 #ifdef CONFIG_JD_P10_USB_CHRDET
 	/* Two matching PMIC samples. Cable presence is independent of MUSB. */
 	WRITE_ONCE(jd_cable_present, !!present);
+#ifdef CONFIG_CHARGER_SGM415XX
+	jd_p10_set_sample(!!present);
+#endif
 #endif
 	new_dr = present ? DUAL_PROP_DR_DEVICE : DUAL_PROP_DR_NONE;
 	if (extcon->c_role == new_dr)
@@ -870,6 +893,9 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
+#endif
 	WRITE_ONCE(jd_cable_present, false);
 	usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
 	usb_role_switch_put(extcon->role_sw);
@@ -894,6 +920,9 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
+#endif
 	WRITE_ONCE(jd_cable_present, false);
 	return;
 #endif

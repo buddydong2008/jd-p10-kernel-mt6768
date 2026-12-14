@@ -65,6 +65,7 @@
 
 #include "mtk_charger_intf.h"
 #include "mtk_charger_init.h"
+#include <linux/jd_p10_cable.h>
 #include "mtk_switch_charging.h"
 
 #define THERMAL_MAX 25
@@ -223,10 +224,14 @@ int set_chr_enable_otg(unsigned int enable)
 
 int mtk_chr_is_charger_exist(unsigned char *exist)
 {
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	*exist = jd_p10_cable_present();
+#else
 	if (mt_get_charger_type() == CHARGER_UNKNOWN)
 		*exist = 0;
 	else
 		*exist = 1;
+#endif
 	return 0;
 }
 
@@ -1602,8 +1607,22 @@ int charger_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 	return NOTIFY_DONE;
 }
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+/* Never query I2C in the edge callback. Probe also wakes the manager. */
+void jd_p10_charger_kick(void)
+{
+	struct charger_manager *info = READ_ONCE(pinfo);
+
+	if (info && smp_load_acquire(&info->init_done))
+		_wake_up_charger(info);
+}
+#endif
+
 void mtk_charger_int_handler(void)
 {
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	jd_p10_charger_kick();
+#else
 	int temp;
 	chr_err("%s\n", __func__);
 
@@ -1632,6 +1651,7 @@ void mtk_charger_int_handler(void)
 
 	chr_err("wake_up_charger\n");
 	_wake_up_charger(pinfo);
+#endif
 }
 
 static int mtk_charger_plug_in(struct charger_manager *info,
@@ -1682,6 +1702,38 @@ static int mtk_charger_plug_out(struct charger_manager *info)
 	return 0;
 }
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+/* A session starts only after classification. Lost classification vetoes
+ * the algorithm for this pass but cannot manufacture a cable removal.
+ */
+static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
+{
+	if (!cable) {
+		if (info->jd_session)
+			mtk_charger_plug_out(info);
+		info->jd_session = false;
+		info->charger_thread_polling = false;
+		info->chr_type = CHARGER_UNKNOWN;
+		return false;
+	}
+
+	info->charger_thread_polling = true;
+	if (cable < 0 || (type != STANDARD_HOST && type != CHARGING_HOST &&
+			  type != STANDARD_CHARGER)) {
+		info->chr_type = CHARGER_UNKNOWN;
+		return false;
+	}
+	if (!info->jd_session) {
+		mtk_charger_plug_in(info, type);
+		info->jd_session = true;
+	} else {
+		info->chr_type = type;
+	}
+	return true;
+}
+#endif
+
+#if !defined(CONFIG_JD_P10_USB_CHRDET) || !defined(CONFIG_CHARGER_SGM415XX)
 static bool mtk_is_charger_on(struct charger_manager *info)
 {
 	enum charger_type chr_type;
@@ -1714,6 +1766,7 @@ static bool mtk_is_charger_on(struct charger_manager *info)
 
 	return true;
 }
+#endif
 
 static void charger_update_data(struct charger_manager *info)
 {
@@ -2202,6 +2255,9 @@ static int charger_routine_thread(void *arg)
 	struct charger_manager *info = arg;
 	unsigned long flags = 0;
 	bool is_charger_on = false;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	int cable, source;
+#endif
 	int bat_current = 0, chg_current = 0;
 	int ret;
 
@@ -2223,11 +2279,19 @@ static int charger_routine_thread(void *arg)
 		bat_current = battery_get_bat_current();
 		chg_current = pmic_get_charging_current();
 		hvdcp_vbus_check(info);
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+		cable = jd_p10_cable_state();
+		source = cable > 0 ? jd_p10_source_type() : CHARGER_UNKNOWN;
+#endif
 		chr_err("Vbat=%d,Ibat=%d,I=%d,VChr=%d,T=%d,Soc=%d:%d,CT:%d:%d hv:%d pd:%d:%d\n",
 			battery_get_bat_voltage(), bat_current, chg_current,
 			battery_get_vbus(), battery_get_bat_temperature(),
 			battery_get_soc(), battery_get_uisoc(),
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+			source, info->chr_type,
+#else
 			mt_get_charger_type(), info->chr_type,
+#endif
 			info->enable_hv_charging, info->pd_type,
 			info->pd_reset);
 
@@ -2236,7 +2300,13 @@ static int charger_routine_thread(void *arg)
 			info->pd_reset = false;
 		}
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+		if (cable != jd_p10_cable_state())
+			cable = -EAGAIN;
+		is_charger_on = jd_p10_manage(info, cable, source);
+#else
 		is_charger_on = mtk_is_charger_on(info);
+#endif
 
 		if (info->charger_thread_polling == true)
 			mtk_charger_start_timer(info);
@@ -4377,7 +4447,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 		charger_manager_force_disable_power_path(
 			info->chg1_consumer, MAIN_CHARGER, true);
 
-	info->init_done = true;
+	smp_store_release(&info->init_done, true);
 	_wake_up_charger(info);
 
 	return 0;

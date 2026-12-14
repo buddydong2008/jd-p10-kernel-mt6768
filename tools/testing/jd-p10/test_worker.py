@@ -16,6 +16,7 @@ def extract(text, signature):
     i = text.index(signature)
     return text[i:text.index("\n}", i)+2]
 cache = extract(src, "static bool jd_cable_present;")
+sample_helpers = src[src.index("static int jd_sampled_cable"):src.index("static void jd_p10_detect")].split("#endif")[0]
 query = extract(chg, "bool upmu_is_chr_det(void)")
 sink = extract(src, "static int jd_p1_data_port(")
 prelude = r'''
@@ -45,6 +46,9 @@ enum {EXTCON_USB=1, PMIC_RGS_CHRDET_ADDR=0xa88, PMIC_RGS_CHRDET_MASK=1,
 #define msecs_to_jiffies(n) (n)
 #define dev_info(...) ((void)0)
 #define dev_warn_ratelimited(...) ((void)0)
+#ifdef CONFIG_JD_P10_USB_CHRDET
+static void jd_p10_charger_kick(void) {}
+#endif
 static int sample, fail_switch, fail_notify, calls, notifications, delay;
 static enum usb_role actual;
 #ifdef CONFIG_JD_P10_USB_CHRDET
@@ -154,7 +158,7 @@ with tempfile.TemporaryDirectory() as directory:
     exe = str(Path(directory) / 'test-worker')
     for config in ("JD_P10_USB_CHRDET", "TCPC_HUSB311"):
         flags = ["-DCONFIG_" + config, "-DCONFIG_EXTCON_MTK_USB", "-DCONFIG_CHARGER_SGM415XX"]
-        units = [prelude, cache, query, sink if config=="TCPC_HUSB311" else "", worker, tests]
+        units = [prelude, cache, query, sink if config=="TCPC_HUSB311" else sample_helpers, worker, tests]
         subprocess.run(shlex.split(os.environ.get('HOSTCC', 'cc')) + flags +
                        ['-std=c11', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
                        input="\n".join(units), text=True, check=True)

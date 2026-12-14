@@ -424,6 +424,9 @@ struct charger_manager {
 	bool charger_thread_timeout;
 	wait_queue_head_t  wait_que;
 	bool charger_thread_polling;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	bool jd_session;
+#endif
 
 	/* kpoc */
 	atomic_t  enable_kpoc_shdn;
