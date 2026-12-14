@@ -2,6 +2,7 @@
 /* JD P10 STK3X3X, MTK polling path only. One board, one sensor. */
 #include <linux/i2c.h>
 #include <linux/of.h>
+#include <linux/moduleparam.h>
 #include "inc/alsps.h"
 #include "../jd_p10_sensor_io.h"
 
@@ -12,6 +13,14 @@ static bool sleeping;
 static bool ready;
 static int last;
 
+/* Snapshot of the existing poll path, serialized by stk_lock. */
+static unsigned int session;
+static struct stk_stats {
+	unsigned int samples, errors;
+	int raw, low, high, filtered;
+	int last_error, control_error;
+} stats;
+
 static int stk_enable(int on)
 {
 	int ret = 0;
@@ -21,8 +30,14 @@ static int stk_enable(int on)
 		ret = -ENODEV;
 	else if (!sleeping && requested != !!on)
 		ret = p10_als_power(stk, on);
-	if (!ret)
+	stats.control_error = ret;
+	if (!ret) {
+		if (on && !requested) {
+			session++;
+			stats = (struct stk_stats){};
+		}
 		requested = !!on;
+	}
 	mutex_unlock(&stk_lock);
 	return ret;
 }
@@ -30,12 +45,26 @@ static int stk_enable(int on)
 static int stk_sample(int *value, int *status)
 {
 	int ret = -EAGAIN;
+	int raw;
 
 	mutex_lock(&stk_lock);
-	if (stk && ready && requested && !sleeping)
-		ret = p10_light(stk, &last, value);
-	if (!ret)
-		*status = SENSOR_STATUS_ACCURACY_LOW;
+	if (!stk || !ready || !requested || sleeping)
+		goto out;
+	ret = p10_light(stk, &last, value, &raw);
+	if (ret) {
+		stats.errors++;
+		stats.last_error = ret;
+		goto out;
+	}
+	if (!stats.samples || raw < stats.low)
+		stats.low = raw;
+	if (!stats.samples || raw > stats.high)
+		stats.high = raw;
+	stats.raw = raw;
+	stats.filtered = *value;
+	stats.samples++;
+	*status = SENSOR_STATUS_ACCURACY_LOW;
+out:
 	mutex_unlock(&stk_lock);
 	return ret;
 }
@@ -66,6 +95,7 @@ static int stk_probe(struct i2c_client *c, const struct i2c_device_id *id)
 	if (!ret) {
 		stk = target;
 		last = 0;
+		stats = (struct stk_stats){};
 		ready = true;
 		sleeping = false;
 		requested = false;
@@ -119,6 +149,28 @@ static int __maybe_unused stk_resume(struct device *dev)
 }
 
 static SIMPLE_DEV_PM_OPS(stk_pm, stk_suspend, stk_resume);
+
+/* Reading the parameter never wakes the device or consumes an event. */
+static int stk_stats_get(char *buf, const struct kernel_param *kp)
+{
+	int n;
+
+	mutex_lock(&stk_lock);
+	n = scnprintf(buf, PAGE_SIZE,
+		      "session=%u ready=%d requested=%d sleeping=%d "
+		      "control_error=%d samples=%u errors=%u last_error=%d "
+		      "raw=%d low=%d high=%d filtered=%d\n",
+		      session, ready, requested, sleeping, stats.control_error,
+		      stats.samples, stats.errors, stats.last_error,
+		      stats.raw, stats.low, stats.high, stats.filtered);
+	mutex_unlock(&stk_lock);
+	return n;
+}
+
+static const struct kernel_param_ops stk_stats_ops = {
+	.get = stk_stats_get,
+};
+module_param_cb(als_stats, &stk_stats_ops, NULL, 0400);
 
 static const struct of_device_id stk_of[] = {
 	{ .compatible = "mediatek,alsps" }, {}

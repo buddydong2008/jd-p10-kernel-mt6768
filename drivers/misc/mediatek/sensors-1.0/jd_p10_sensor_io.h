@@ -140,7 +140,8 @@ static inline int p10_als_power(struct i2c_client *c, bool active)
 	return ret;
 }
 
-static inline int p10_light(struct i2c_client *c, int *last, int *value)
+static inline int p10_light(struct i2c_client *c, int *last, int *value,
+			    int *unfiltered)
 {
 	u8 data[2];
 	int raw;
@@ -149,6 +150,7 @@ static inline int p10_light(struct i2c_client *c, int *last, int *value)
 	if (ret)
 		return ret;
 	raw = (data[0] << 8) | data[1];
+	*unfiltered = raw;
 	if (raw <= 2 || raw - *last >= 10 || *last - raw >= 10)
 		*last = raw;
 	*value = raw <= 2 ? 0 : *last;
