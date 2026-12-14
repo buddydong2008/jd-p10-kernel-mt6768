@@ -247,6 +247,14 @@ config CHARGER_SGM415XX
 	  No charge control, thermal policy, watchdog, OTG or DP/DM writes.
 	  Do not use as the charge controller in a production build.
 
+config JD_P10_PORT_OBSERVE
+	bool "JD P10 on-demand HUSB311 and SGM4154x port snapshots"
+	depends on JD_P10_HUSB311_ID && CHARGER_SGM415XX && JD_P10_USB_CHRDET
+	help
+	  Add root-only p0_port and p0_limits attributes for engineering
+	  tests. Only reading these files generates extra bus traffic.
+	  No reset, interrupt request, role or current changes.
+
 config JD_P10_P0_SUPPLIES
 	bool "JD P10 passive CHRDET power supply views"
 	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311

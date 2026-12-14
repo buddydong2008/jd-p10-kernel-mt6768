@@ -481,8 +481,57 @@ static ssize_t p0_irqs_show(struct device *dev,
 }
 static DEVICE_ATTR(p0_irqs, 0400, p0_irqs_show, NULL);
 
+#ifdef CONFIG_JD_P10_PORT_OBSERVE
+/* Passive fields only. Never call OEM is_hvdcp: it programs VINDPM. */
+static int sgm_limit_sample(struct sgm4154x *sgm, u8 *data)
+{
+	static const u8 regs[] = { 8, 10, 0, 1, 2, 4, 6, 13, 15 };
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		ret = sgm_read_locked(sgm, regs[i]);
+		if (ret < 0)
+			return ret;
+		data[i] = ret;
+	}
+	for (i = ARRAY_SIZE(regs) - 1; i >= 0; i--) {
+		ret = sgm_read_locked(sgm, regs[i]);
+		if (ret < 0)
+			return ret;
+		if (ret != data[i])
+			return -EAGAIN;
+	}
+	return 0;
+}
+
+static ssize_t p0_limits_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	u8 d[9];
+	u64 start;
+	int ret;
+
+	mutex_lock(&sgm->io_lock);
+	start = ktime_get_boottime_ns();
+	ret = sgm_limit_sample(sgm, d);
+	if (!ret)
+		ret = scnprintf(buf, PAGE_SIZE,
+				"%llu %llu irq=%u 08=%02x 0a=%02x 00=%02x 01=%02x "
+				"02=%02x 04=%02x 06=%02x 0d=%02x 0f=%02x\n",
+				start, ktime_get_boottime_ns(), sgm->irq_count,
+				d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]);
+	mutex_unlock(&sgm->io_lock);
+	return ret;
+}
+static DEVICE_ATTR(p0_limits, 0400, p0_limits_show, NULL);
+#endif
+
 static void sgm_remove_snapshot(void *dev)
 {
+#ifdef CONFIG_JD_P10_PORT_OBSERVE
+	device_remove_file(dev, &dev_attr_p0_limits);
+#endif
 	device_remove_file(dev, &dev_attr_p0_irqs);
 	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
@@ -596,6 +645,12 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = device_create_file(dev, &dev_attr_p0_irqs);
 	if (ret)
 		dev_warn(dev, "p0_irqs unavailable: %d\n", ret);
+
+#ifdef CONFIG_JD_P10_PORT_OBSERVE
+	ret = device_create_file(dev, &dev_attr_p0_limits);
+	if (ret)
+		dev_warn(dev, "p0_limits unavailable: %d\n", ret);
+#endif
 
 	/* Publish the primary only after the IRQ and supply are ready. */
 	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,

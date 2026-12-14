@@ -659,6 +659,7 @@ static inline int husb311h_init_cc_params(
 
 static int husb311_tcpc_init(struct tcpc_device *tcpc, bool sw_reset)
 {
+	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
 	int ret;
 
 	if (sw_reset) {
@@ -666,9 +667,12 @@ static int husb311_tcpc_init(struct tcpc_device *tcpc, bool sw_reset)
 		if (ret < 0)
 			return ret;
 	}
-	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_I2CRST_CTRL, 0x8f);
-	if (ret < 0)
-		return ret;
+	/* OEM 08a04bd0: use the DID read after the probe reset. */
+	if (chip->chip_id) {
+		ret = husb311_i2c_write8(tcpc, HUSB311H_REG_I2CRST_CTRL, 0x8f);
+		if (ret < 0)
+			return ret;
+	}
 	/* Rd on both CC pins. The first test build is sink-only. */
 	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, 0x0a);
 	if (ret < 0)
@@ -729,11 +733,12 @@ int husb311_fault_status_clear(struct tcpc_device *tcpc, uint8_t status)
 {
 	int ret;
 
-	if (status & TCPC_V10_REG_FAULT_STATUS_VCONN_OV)
+	if (status & TCPC_V10_REG_FAULT_STATUS_VCONN_OV) {
 		ret = husb311_fault_status_vconn_ov(tcpc);
-
-	husb311_i2c_write8(tcpc, TCPC_V10_REG_FAULT_STATUS, status);
-	return 0;
+		if (ret < 0)
+			return ret;
+	}
+	return husb311_i2c_write8(tcpc, TCPC_V10_REG_FAULT_STATUS, status);
 }
 
 int husb311_get_alert_mask(struct tcpc_device *tcpc, uint32_t *mask)
@@ -978,7 +983,9 @@ static int husb311_set_low_power_mode(
 	if (ret < 0)
 		return ret;
 #ifdef CONFIG_TCPC_VSAFE0V_DETECT_IC
-	husb311_enable_vsafe0v_detect(tcpc, !en);
+	ret = husb311_enable_vsafe0v_detect(tcpc, !en);
+	if (ret < 0)
+		return ret;
 #endif /* CONFIG_TCPC_VSAFE0V_DETECT_IC */
 	if (en) {
 		data = HUSB311H_REG_BMCIO_LPEN;

@@ -318,11 +318,18 @@ static int tcpci_alert_vendor_defined(struct tcpc_device *tcpc)
 static int tcpci_alert_fault(struct tcpc_device *tcpc)
 {
 	uint8_t status = 0;
+	int ret;
 
-	tcpci_get_fault_status(tcpc, &status);
+	ret = tcpci_get_fault_status(tcpc, &status);
+	if (ret < 0)
+		goto failed;
 	TCPC_INFO("FaultAlert=0x%x\n", status);
-	tcpci_fault_status_clear(tcpc, status);
-	return 0;
+	ret = tcpci_fault_status_clear(tcpc, status);
+	if (ret >= 0)
+		return 0;
+failed:
+	pr_warn_ratelimited("TCPC fault service failed: %d\n", ret);
+	return ret;
 }
 
 #ifdef CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG
