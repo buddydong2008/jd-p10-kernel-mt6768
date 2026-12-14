@@ -2826,12 +2826,12 @@ END_FUNCTION:
 
 void himax_ts_work(struct himax_ts_data *ts)
 {
-	{ static int jd_w; uint8_t jd_aa[4]={0xA8,0x00,0x00,0x90}; uint8_t jd_ee[4]={0xE4,0x00,0x00,0x90}; uint8_t jd_vv[4]={0}, jd_v2[4]={0}; if (jd_w < 300) { jd_w++; g_core_fp.fp_register_read(jd_aa, DATA_LEN_4, jd_vv, 0); g_core_fp.fp_register_read(jd_ee, DATA_LEN_4, jd_v2, 0); pr_err("JD_K73 work#%d A8=%02X E4=%02X%02X%02X%02X irq_en=%d\n", jd_w, jd_vv[0], jd_v2[3], jd_v2[2], jd_v2[1], jd_v2[0], ts->irq_enabled); } }
-	{ static int jd_c; jd_c++;
-	  pr_err("JD_K63 work#%d irq_state=%d irq_enabled=%d", jd_c, atomic_read(&ts->irq_state), ts->irq_enabled); }
-
 	int ts_status = HX_TS_NORMAL_END;
 	int ts_path = 0;
+
+	{ static int jd_w; uint8_t jd_aa[4]={0xA8,0x00,0x00,0x90}; uint8_t jd_ee[4]={0xE4,0x00,0x00,0x90}; uint8_t jd_vv[4]={0}, jd_v2[4]={0}; if (jd_w < 300) { jd_w++; g_core_fp.fp_register_read(jd_aa, DATA_LEN_4, jd_vv, 0); g_core_fp.fp_register_read(jd_ee, DATA_LEN_4, jd_v2, 0); pr_err("JD_K73 work#%d A8=%02X E4=%02X%02X%02X%02X irq_en=%d\n", jd_w, jd_vv[0], jd_v2[3], jd_v2[2], jd_v2[1], jd_v2[0], ts->irq_enabled); } }
+	pr_debug_ratelimited("JD_K63 irq_state=%d irq_enabled=%d\n",
+			     atomic_read(&ts->irq_state), ts->irq_enabled);
 
 	if (debug_data != NULL) {
 		if (debug_data->is_checking_irq) {
