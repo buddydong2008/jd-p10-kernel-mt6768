@@ -54,6 +54,15 @@ config SND_SOC_MT6768_MT6358
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config JD_P10_AW_PAIR
+	bool "JD P10 experimental dual AW87xxx Music route"
+	depends on MACH_MT6768 && SND_SOC_MT6768_MT6358=y && I2C=y && OF
+	depends on CRYPTO_SHA256=y && FW_LOADER=y && SND_SOC_AW87519=n
+	help
+	  Only for JD P10 engineering builds. DAPM activation writes both
+	  amplifiers after exact firmware and board checks. No DSP monitor,
+	  tuning controls or Android vmax support. Leave disabled by default.
+
 config SND_SOC_MT6781
 	tristate "ASoC support for Mediatek MT6781 chip"
 	select REGMAP_MMIO
