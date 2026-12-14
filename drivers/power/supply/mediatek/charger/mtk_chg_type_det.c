@@ -32,6 +32,7 @@
 #include <linux/time.h>
 #include <linux/uaccess.h>
 #include <linux/reboot.h>
+#include <linux/jd_p10_cable.h>
 
 #include <mt-plat/upmu_common.h>
 #include <mach/upmu_sw.h>
@@ -1262,6 +1263,12 @@ static struct platform_driver mt_charger_driver = {
 /* Legacy api to prevent build error */
 bool upmu_is_chr_det(void)
 {
+#if defined(CONFIG_JD_P10_USB_CHRDET) || \
+	(defined(CONFIG_TCPC_HUSB311) && defined(CONFIG_EXTCON_MTK_USB) && \
+	 defined(CONFIG_CHARGER_SGM415XX))
+	/* No active PMIC publisher. Keep bus I/O off the caller's path. */
+	return jd_p10_cable_present();
+#else
 	struct mt_charger *mtk_chg;
 	struct power_supply *psy = power_supply_get_by_name("charger");
 
@@ -1271,6 +1278,7 @@ bool upmu_is_chr_det(void)
 	}
 	mtk_chg = power_supply_get_drvdata(psy);
 	return mtk_chg->chg_online;
+#endif
 }
 
 /* Legacy api to prevent build error */

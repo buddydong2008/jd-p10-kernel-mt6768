@@ -26,6 +26,18 @@
 #include <mt-plat/upmu_common.h>
 #endif
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+#include <linux/jd_p10_cable.h>
+
+/* One built-in board port. No reader needs an extcon lifetime reference. */
+static bool jd_cable_present;
+
+bool jd_p10_cable_present(void)
+{
+	return READ_ONCE(jd_cable_present);
+}
+#endif
+
 #ifdef CONFIG_TCPC_CLASS
 #include "tcpm.h"
 #endif
@@ -596,11 +608,24 @@ static int jd_p1_data_port(struct mtk_extcon_info *info, unsigned int *present)
 
 	state = tcpm_inquire_typec_attach_state(info->tcpc_dev);
 	*present = 0;
-	if (state != TYPEC_ATTACHED_SNK)
+	if (state != TYPEC_ATTACHED_SNK) {
+		WRITE_ONCE(jd_cable_present, false);
 		return 0;
+	}
 	psy = power_supply_get_by_name("sgm4154x-charger");
 	if (!psy)
 		return -ENODEV;
+	/* A sink can have VBUS even when BC1.2 cannot identify its source. */
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &type);
+	if (ret) {
+		power_supply_put(psy);
+		return ret;
+	}
+	WRITE_ONCE(jd_cable_present, !!type.intval);
+	if (!type.intval) {
+		power_supply_put(psy);
+		return 0;
+	}
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &type);
 	power_supply_put(psy);
 	if (ret)
@@ -642,6 +667,10 @@ static void jd_p10_detect(struct work_struct *work)
 		goto rearm;
 	}
 
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	/* Two matching PMIC samples. Cable presence is independent of MUSB. */
+	WRITE_ONCE(jd_cable_present, !!present);
+#endif
 	new_dr = present ? DUAL_PROP_DR_DEVICE : DUAL_PROP_DR_NONE;
 	if (extcon->c_role == new_dr)
 		goto rearm;
@@ -841,6 +870,7 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
+	WRITE_ONCE(jd_cable_present, false);
 	usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
 	usb_role_switch_put(extcon->role_sw);
 #endif
@@ -864,6 +894,7 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
+	WRITE_ONCE(jd_cable_present, false);
 	return;
 #endif
 	if (extcon->c_role == DUAL_PROP_DR_HOST) {
