@@ -35,7 +35,16 @@ struct sgm_event {
 	u8 reg;
 };
 
+#define SGM_IRQ_ROWS 48
+struct sgm_irq_row {
+	u64 ns;
+	unsigned int irq;
+	int history, live, detection;
+};
+
 struct sgm4154x {
+	struct sgm_irq_row rows[SGM_IRQ_ROWS];
+	u64 handled;
 	struct i2c_client *client;
 	struct power_supply *psy;
 	struct charger_device *chg;
@@ -195,6 +204,16 @@ static void sgm_capture(struct sgm4154x *sgm, bool irq)
 	sgm->history = sgm_read_locked(sgm, 9);
 	sgm->live = sgm_read_locked(sgm, 9);
 	sgm->detection = sgm_read_locked(sgm, 14);
+	if (irq) {
+		struct sgm_irq_row *row =
+			&sgm->rows[sgm->handled++ % SGM_IRQ_ROWS];
+
+		row->ns = ktime_get_boottime_ns();
+		row->irq = sgm->irq_count;
+		row->history = sgm->history;
+		row->live = sgm->live;
+		row->detection = sgm->detection;
+	}
 	if (sgm->history < 0 || sgm->live < 0 || sgm->detection < 0)
 		sgm->latch_errors++;
 	if (sgm->history || sgm->live || sgm->detection)
@@ -434,8 +453,37 @@ static ssize_t p0_history_show(struct device *dev,
 }
 static DEVICE_ATTR(p0_history, 0400, p0_history_show, NULL);
 
+/* End of latch reads, IRQ number, REG09 twice and REG0E. Signed decimal. */
+static ssize_t p0_irqs_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	const struct sgm_irq_row *e;
+	u64 first, total;
+	unsigned int i, kept;
+	ssize_t n;
+
+	/* Longest row is 68 bytes, header is at most 24. */
+	BUILD_BUG_ON(24 + SGM_IRQ_ROWS * 68 > PAGE_SIZE);
+	mutex_lock(&sgm->io_lock);
+	total = sgm->handled;
+	kept = min_t(u64, total, SGM_IRQ_ROWS);
+	first = total - kept;
+	n = scnprintf(buf, PAGE_SIZE, "%llu %u\n", total, kept);
+	for (i = 0; i < kept; i++) {
+		e = &sgm->rows[(first + i) % SGM_IRQ_ROWS];
+		n += scnprintf(buf + n, PAGE_SIZE - n, "%llu %u %d %d %d\n",
+			       e->ns, e->irq, e->history, e->live,
+			       e->detection);
+	}
+	mutex_unlock(&sgm->io_lock);
+	return n;
+}
+static DEVICE_ATTR(p0_irqs, 0400, p0_irqs_show, NULL);
+
 static void sgm_remove_snapshot(void *dev)
 {
+	device_remove_file(dev, &dev_attr_p0_irqs);
 	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
 }
@@ -544,6 +592,10 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = device_create_file(dev, &dev_attr_p0_history);
 	if (ret)
 		dev_warn(dev, "p0_history unavailable: %d\n", ret);
+
+	ret = device_create_file(dev, &dev_attr_p0_irqs);
+	if (ret)
+		dev_warn(dev, "p0_irqs unavailable: %d\n", ret);
 
 	/* Publish the primary only after the IRQ and supply are ready. */
 	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,
