@@ -473,6 +473,9 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
 	if (!ret)
+		/* JD_K130: stock VREG 4,208,000 uV (code 0x58) instead of 4,350,000 uV */
+		ret = sgm_update_bits(sgm, SGM_VREG, 0xf8, 0x58);
+	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
