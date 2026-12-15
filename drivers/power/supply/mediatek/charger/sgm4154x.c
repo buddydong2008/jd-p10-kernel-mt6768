@@ -49,7 +49,21 @@ struct sgm_irq_row {
 	int history, live, detection;
 };
 
+/* Existing bus accesses only. One ring per chip, serialized by io_lock. */
+#define SGM_IIN_ROWS 40
+struct sgm_iin_row {
+	u64 ns;
+	unsigned int irq;
+	int before, rc;
+	u8 mask, val;
+	char op;
+};
+
 struct sgm4154x {
+	struct sgm_iin_row iin_rows[SGM_IIN_ROWS];
+	u64 iin_total, iin_reads, iin_writes;
+	int iin_last;
+	bool iin_valid, iin_verify;
 	struct sgm_irq_row rows[SGM_IRQ_ROWS];
 	u64 handled;
 	struct i2c_client *client;
@@ -185,10 +199,46 @@ static void sgm_record(struct sgm4154x *sgm, u8 reg, int value)
 	e->value = value;
 }
 
+/*
+ * P = probe, L = limit setter, H = HIZ update, R = ordinary read.
+ * An acknowledged write is not readback. Keep the next ordinary sample
+ * even if it matches, and never suppress the pre-read of another RMW.
+ * A failed transfer may have changed the part; preserve the error.
+ */
+static void sgm_trace_iin(struct sgm4154x *sgm, char op, int before,
+			  u8 mask, u8 val, int rc)
+{
+	struct sgm_iin_row *e;
+
+	sgm->iin_reads++;
+	if (op == 'R' && before >= 0 && sgm->iin_valid &&
+	    !sgm->iin_verify && before == sgm->iin_last)
+		return;
+
+	e = &sgm->iin_rows[sgm->iin_total++ % SGM_IIN_ROWS];
+	e->ns = ktime_get_boottime_ns();
+	e->irq = sgm->irq_count;
+	e->op = op;
+	e->before = before;
+	e->mask = mask;
+	e->val = val;
+	e->rc = rc;
+	if (before < 0)
+		return;
+
+	sgm->iin_valid = true;
+	sgm->iin_last = before;
+	sgm->iin_verify = !!((before ^ val) & mask);
+	if (sgm->iin_verify && !rc)
+		sgm->iin_writes++;
+}
+
 static int sgm_read_locked(struct sgm4154x *sgm, u8 reg)
 {
 	int ret = i2c_smbus_read_byte_data(sgm->client, reg);
 
+	if (reg == SGM_IIN)
+		sgm_trace_iin(sgm, 'R', ret, 0, 0, ret < 0 ? ret : 0);
 	sgm_record(sgm, reg, ret);
 	if (ret < 0)
 		dev_err_ratelimited(&sgm->client->dev,
@@ -304,7 +354,8 @@ static int sgm_ext_type(struct charger_device *chg)
 #define SGM_MAX_ICHG_UA	3780000
 #define SGM_MAX_CV_UV	4624000
 
-static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+static int sgm_update_tagged(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val,
+			     char op)
 {
 	int old, new, ret;
 
@@ -327,8 +378,15 @@ static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
 				    "update write %02x=%02x failed: %d\n",
 				    reg, new, ret);
 out:
+	if (reg == SGM_IIN)
+		sgm_trace_iin(sgm, op, old, mask, val, ret);
 	mutex_unlock(&sgm->io_lock);
 	return ret;
+}
+
+static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+{
+	return sgm_update_tagged(sgm, reg, mask, val, '?');
 }
 
 /* Mirror OEM sgm4154x_enable_chg_type_det: clear REG0D bits 1..4,
@@ -419,7 +477,7 @@ static int sgm_set_input_current(struct charger_device *chg, u32 ua)
 	if (ua < 100000 || ua > 3200000)
 		return -EINVAL;
 	idx = (ua - 100000) / 100000;
-	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, idx);
+	ret = sgm_update_tagged(sgm, SGM_IIN, 0x1f, idx, 'L');
 	if (!ret)
 		dev_info_ratelimited(&sgm->client->dev,
 				     "set iindpm uA=%u idx=%u\n", ua, idx);
@@ -505,7 +563,7 @@ static int sgm_enable(struct charger_device *chg, bool en)
 	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(4), en ? BIT(4) : 0);
 	if (ret)
 		return ret;
-	ret = sgm_update_bits(sgm, SGM_IIN, BIT(7), en ? 0 : BIT(7));
+	ret = sgm_update_tagged(sgm, SGM_IIN, BIT(7), en ? 0 : BIT(7), 'H');
 	if (!ret)
 		dev_info_ratelimited(&sgm->client->dev,
 				     "charge %s\n", en ? "enabled" : "disabled");
@@ -537,7 +595,7 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
 	if (!ret)
 		/* JD_K134: test IIN 0x04 (500mA) instead of stock 0x17 */
-		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x04);
+		ret = sgm_update_tagged(sgm, SGM_IIN, 0x1f, 0x04, 'P');
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
 	if (ret)
@@ -806,11 +864,41 @@ static ssize_t p0_limits_show(struct device *dev,
 static DEVICE_ATTR(p0_limits, 0400, p0_limits_show, NULL);
 #endif
 
+/* Header: events kept reads acknowledged_writes. Rows are decimal. */
+static ssize_t p0_iin_log_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	const struct sgm_iin_row *e;
+	u64 first, total;
+	unsigned int i, kept;
+	ssize_t n;
+
+	BUILD_BUG_ON(72 + SGM_IIN_ROWS * 72 > PAGE_SIZE);
+	mutex_lock(&sgm->io_lock);
+	total = sgm->iin_total;
+	kept = min_t(u64, total, SGM_IIN_ROWS);
+	first = total - kept;
+	n = scnprintf(buf, PAGE_SIZE, "%llu %u %llu %llu\n",
+		      total, kept, sgm->iin_reads, sgm->iin_writes);
+	for (i = 0; i < kept; i++) {
+		e = &sgm->iin_rows[(first + i) % SGM_IIN_ROWS];
+		n += scnprintf(buf + n, PAGE_SIZE - n,
+			       "%llu %u %c %d %u %u %d\n",
+			       e->ns, e->irq, e->op, e->before,
+			       e->mask, e->val, e->rc);
+	}
+	mutex_unlock(&sgm->io_lock);
+	return n;
+}
+static DEVICE_ATTR(p0_iin_log, 0400, p0_iin_log_show, NULL);
+
 static void sgm_remove_snapshot(void *dev)
 {
 #ifdef CONFIG_JD_P10_PORT_OBSERVE
 	device_remove_file(dev, &dev_attr_p0_limits);
 #endif
+	device_remove_file(dev, &dev_attr_p0_iin_log);
 	device_remove_file(dev, &dev_attr_p0_irqs);
 	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
@@ -939,6 +1027,10 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = device_create_file(dev, &dev_attr_p0_history);
 	if (ret)
 		dev_warn(dev, "p0_history unavailable: %d\n", ret);
+
+	ret = device_create_file(dev, &dev_attr_p0_iin_log);
+	if (ret)
+		dev_warn(dev, "p0_iin_log unavailable: %d\n", ret);
 
 	ret = device_create_file(dev, &dev_attr_p0_irqs);
 	if (ret)
