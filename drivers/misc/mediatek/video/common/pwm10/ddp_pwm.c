@@ -310,8 +310,10 @@ static int disp_pwm_config_init(enum DISP_MODULE_ENUM module,
 	DISP_REG_MASK(cmdq, reg_base + DISP_PWM_CON_0_OFF, pwm_div << 16,
 	(0x3ff << 16));
 
-	/* 1024 levels */
-	DISP_REG_MASK(cmdq, reg_base + DISP_PWM_CON_1_OFF, 1023, 0x3ff); /* JD_K122: match stock PWM data width 1023 (was 2047) */
+	/* JD P10 uses a 1024-count period. Also clear bit 10 if an
+	 * earlier stage left the old 2048-count period in CON_1.
+	 */
+	DISP_REG_MASK(cmdq, reg_base + DISP_PWM_CON_1_OFF, 1023, 0x7ff);
 	/* We don't init the backlight here until AAL/Android give */
 #endif
 	return 0;
