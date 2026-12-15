@@ -643,7 +643,12 @@ static int battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		b_ischarging = gauge_get_current(&fgcurrent);
+#ifdef CONFIG_JD_P10_FG_CURRENT_NOW
+		/* JD P10 stock battery and this tree's bms are charge-positive. */
+		if (!b_ischarging)
+#else
 		if (b_ischarging == true)
+#endif
 			fgcurrent = 0 - fgcurrent;
 
 		val->intval = fgcurrent * 100;

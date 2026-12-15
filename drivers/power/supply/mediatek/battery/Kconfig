@@ -44,3 +44,13 @@ config JD_P10_NTC10
 	  Use the JD P10 stock 10k NTC table with its 24k pull-up.
 	  For offline comparison and board validation only. No changes
 	  to charge limits, trip thresholds or thermal policy.
+
+config JD_P10_FG_CURRENT_NOW
+	bool "JD P10 stock polarity for battery current_now"
+	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
+	depends on (JD_P10_USB_CHRDET || TCPC_HUSB311) && CHARGER_SGM415XX
+	help
+	  Report positive battery current when the gauge indicates charging,
+	  as on the JD P10 stock image. This changes the battery power supply
+	  CURRENT_NOW property for all readers. Leave disabled to retain the
+	  inherited polarity.
