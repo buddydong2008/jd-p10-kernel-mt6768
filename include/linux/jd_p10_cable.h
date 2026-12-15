@@ -8,6 +8,10 @@
 /* P0 only. State is negative while sampling failed or has not settled. */
 int jd_p10_cable_state(void);
 int jd_p10_source_type(void);
+#if CONFIG_MTK_GAUGE_VERSION == 30
+/* Last gauge value in tenths of a degree. No device access. */
+int jd_p10_cached_tbat(void);
+#endif
 void jd_p10_charger_kick(void);
 #ifdef CONFIG_JD_P10_P0_SUPPLIES
 void jd_p10_publish(int cable, int type, bool polling, bool session);

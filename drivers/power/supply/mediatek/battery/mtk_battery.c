@@ -60,6 +60,7 @@
 
 #include "mtk_gauge_class.h"
 #include "mtk_battery_internal.h"
+#include <linux/jd_p10_cable.h>
 #include <mach/mtk_battery_property.h>
 #include <mtk_gauge_time_service.h>
 #include <mt-plat/upmu_common.h>
@@ -572,6 +573,14 @@ void otg_thermal_limit(void)
 		charger_dev_set_otg_current(primary_charger, 1800000);
 	}
 }
+
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX) && \
+	CONFIG_MTK_GAUGE_VERSION == 30
+int jd_p10_cached_tbat(void)
+{
+	return READ_ONCE(gm.tbat_precise);
+}
+#endif
 
 static int battery_get_property(struct power_supply *psy,
 	enum power_supply_property psp,

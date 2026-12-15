@@ -1587,6 +1587,20 @@ int charger_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 	struct charger_manager *info =
 			container_of(nb, struct charger_manager, psy_nb);
 	struct power_supply *psy = v;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX) && \
+	CONFIG_MTK_GAUGE_VERSION == 30
+
+	/*
+	 * power_supply_notifier is atomic. Even a TEMP property lookup in
+	 * this tree enters get_charger_by_name(). Use the gauge cache and
+	 * let the manager thread sample the source and decide policy.
+	 */
+	if (!strcmp(psy->desc->name, "battery") &&
+	    smp_load_acquire(&info->init_done) &&
+	    jd_p10_cable_state() > 0 &&
+	    READ_ONCE(info->battery_temp) != jd_p10_cached_tbat() / 10)
+		_wake_up_charger(info);
+#else
 	union power_supply_propval val;
 	int ret;
 	int tmp = 0;
@@ -1606,6 +1620,7 @@ int charger_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 			}
 		}
 	}
+#endif
 
 	return NOTIFY_DONE;
 }
