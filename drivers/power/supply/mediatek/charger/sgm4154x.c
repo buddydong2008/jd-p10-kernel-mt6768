@@ -63,6 +63,8 @@ struct sgm4154x {
 	int previous[3];
 	unsigned int previous_irq[3];
 	u8 seen;
+	/* Last DPDM classification; CHARGER_UNKNOWN (0) until detect completes. */
+	int ext_type;
 };
 
 static bool sgm_supported(u8 id)
@@ -291,9 +293,10 @@ static int sgm_done(struct charger_device *chg, bool *done)
 
 static int sgm_ext_type(struct charger_device *chg)
 {
-	int reg = sgm_read(charger_get_data(chg), SGM_STATUS);
+	struct sgm4154x *sgm = charger_get_data(chg);
 
-	return reg < 0 ? reg : sgm_source(reg);
+	/* Atomic notifier context: never sleep on I2C here. */
+	return READ_ONCE(sgm->ext_type);
 }
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
@@ -363,7 +366,9 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 				break;
 		}
 	}
-	return sgm_source(reg08);
+	ret = sgm_source(reg08);
+	WRITE_ONCE(sgm->ext_type, ret);
+	return ret;
 }
 
 static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
