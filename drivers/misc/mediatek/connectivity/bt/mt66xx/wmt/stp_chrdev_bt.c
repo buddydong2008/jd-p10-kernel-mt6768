@@ -791,6 +791,27 @@ static int BT_open(struct inode *inode, struct file *file)
 		return -EIO;
 	}
 
+	/* Finish fallible setup before registering callbacks and setting btonflag. */
+	if (pm_qos_support) {
+		down(&qos_ctrl.sem);
+		#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+		pm_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
+		#else
+		cpu_latency_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
+		#endif
+
+		qos_ctrl.is_hold = FALSE;
+		qos_ctrl.task = create_singlethread_workqueue("pm_qos_task");
+		if (!qos_ctrl.task) {
+			BT_LOG_PRT_ERR("fail to create pm_qos_task");
+			up(&qos_ctrl.sem);
+			mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT);
+			return -EIO;
+		}
+		INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
+		up(&qos_ctrl.sem);
+	}
+
 	mtk_wcn_stp_set_bluez(0);
 
 	BT_LOG_PRT_INFO("Now it's in MTK Bluetooth Mode\n");
@@ -813,24 +834,6 @@ static int BT_open(struct inode *inode, struct file *file)
 	bt_state_notify(ON);
 #endif
 	bt_dev_dbg_set_state(TRUE);
-
-	if(pm_qos_support) {
-		down(&qos_ctrl.sem);
-		#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
-		pm_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
-		#else
-		cpu_latency_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
-		#endif
-
-		qos_ctrl.is_hold = FALSE;
-		qos_ctrl.task = create_singlethread_workqueue("pm_qos_task");
-		if (!qos_ctrl.task){
-			BT_LOG_PRT_ERR("fail to create pm_qos_task");
-			return -EIO;
-		}
-		INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
-		up(&qos_ctrl.sem);
-	}
 
 	bt_pm_notify_register();
 	bthost_debug_init();

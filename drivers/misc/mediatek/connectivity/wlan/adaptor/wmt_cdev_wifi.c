@@ -359,7 +359,7 @@ int32_t wifi_reset_end(enum ENUM_RESET_STATUS status)
 				wait_cnt++;
 				netdev = dev_get_by_name(&init_net, ifname);
 			}
-			if (wait_cnt >= 10) {
+			if (!netdev) {
 				WIFI_ERR_FUNC("Get %s net device timeout\n", ifname);
 				goto done;
 			}
@@ -595,7 +595,7 @@ ssize_t WIFI_write(struct file *filp, const char __user *buf, size_t count, loff
 				wait_cnt++;
 				netdev = dev_get_by_name(&init_net, ifname);
 			}
-			if (wait_cnt >= 10) {
+			if (!netdev) {
 				WIFI_ERR_FUNC("Get %s net device timeout\n", ifname);
 				goto done;
 			}
