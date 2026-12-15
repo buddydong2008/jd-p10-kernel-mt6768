@@ -851,6 +851,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 					"sgm4154x", sgm);
 	if (ret)
 		return ret;
+	irq_set_irq_wake(irq, 1); /* JD_K121: match stock probe wake enable */
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
 	ret = sgm_charge_init(sgm);
