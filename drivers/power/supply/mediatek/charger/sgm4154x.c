@@ -466,21 +466,31 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 {
 	int ret;
 
-	/* Match the OEM probe: no watchdog, 180 mA precharge/termination,
-	 * 200 mV recharge threshold, OVP 11 (6.55 V).
+	/* JD_K128: exact stock probe initial register sequence:
+	 * REG05 mask 0x30=0, REG02 mask 0x3f=0x34 (2040mA -> 0xb4),
+	 * REG03 0xf0=0xd0, REG04 0xf8=0x58 (4208mV), REG03 0x0f=0x0d (0xdd),
+	 * REG00 mask 0x1f=0x17 (2400mA), REG06 0xc0=0xc0, REG04 bit0=1.
 	 */
 	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
 	if (!ret)
-		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
+		ret = sgm_update_bits(sgm, SGM_ICHG, 0x3f, 0x34);
 	if (!ret)
-		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
+		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xf0, 0xd0);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_VREG, 0xf8, 0x58);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0x0f, 0x0d);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x17);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
 	if (ret)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
 	else
 		dev_info(&sgm->client->dev,
-			 "active charge control: watchdog off, pre/term=180 mA, VRECHG=200 mV, OVP=11\n");
+			 "K128 stock initial registers: REG02=2040mA REG00=2400mA VREG=4208mV VRECHG=200mV OVP=11\n");
 	return ret;
 }
 #endif
