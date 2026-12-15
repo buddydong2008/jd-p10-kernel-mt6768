@@ -311,7 +311,7 @@ static int disp_pwm_config_init(enum DISP_MODULE_ENUM module,
 	(0x3ff << 16));
 
 	/* 1024 levels */
-	DISP_REG_MASK(cmdq, reg_base + DISP_PWM_CON_1_OFF, 2047, 0x7ff);
+	DISP_REG_MASK(cmdq, reg_base + DISP_PWM_CON_1_OFF, 1023, 0x3ff); /* JD_K122: match stock PWM data width 1023 (was 2047) */
 	/* We don't init the backlight here until AAL/Android give */
 #endif
 	return 0;
