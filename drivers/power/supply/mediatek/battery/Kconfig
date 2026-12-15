@@ -35,3 +35,12 @@ config MTK_ADDITIONAL_BATTERY_TABLE
 	  Table number is five.
 	  Set No to disable the fifth battery table
 	  Table number is four.
+
+config JD_P10_NTC10
+	bool "JD P10 stock battery thermistor curve (passive P0 test only)"
+	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
+	depends on JD_P10_USB_CHRDET && CHARGER_SGM415XX
+	help
+	  Use the JD P10 stock 10k NTC table with its 24k pull-up.
+	  For offline comparison and board validation only. No changes
+	  to charge limits, trip thresholds or thermal policy.

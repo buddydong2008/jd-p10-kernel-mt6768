@@ -227,9 +227,15 @@ int g_temperature[MAX_TABLE] = {
 };
 
 
+#ifdef CONFIG_JD_P10_NTC10
+#define BAT_NTC_10 1
+#define BAT_NTC_47 0
+#define BAT_NTC_100 0
+#else
 #define BAT_NTC_10 0
 #define BAT_NTC_47 0
 #define BAT_NTC_100 1
+#endif
 
 #if (BAT_NTC_100 == 1)
 #define RBAT_PULL_UP_R             100000

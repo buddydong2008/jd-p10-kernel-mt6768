@@ -1635,19 +1635,21 @@ unsigned int TempConverBattThermistor(int temp)
 
 int BattThermistorConverTemp(int Res)
 {
+	/* The JD P10 table has 21 entries. The legacy 100k table has 27. */
+	const int last = IS_ENABLED(CONFIG_JD_P10_NTC10) ? 20 : 26;
 	int i = 0;
 	int RES1 = 0, RES2 = 0;
 	int TBatt_Value = -2000, TMP1 = 0, TMP2 = 0;
 
 	if (Res >= Fg_Temperature_Table[0].TemperatureR) {
 		TBatt_Value = -400;
-	} else if (Res <= Fg_Temperature_Table[26].TemperatureR) {
-		TBatt_Value = 900;
+	} else if (Res <= Fg_Temperature_Table[last].TemperatureR) {
+		TBatt_Value = Fg_Temperature_Table[last].BatteryTemp * 10;
 	} else {
 		RES1 = Fg_Temperature_Table[0].TemperatureR;
 		TMP1 = Fg_Temperature_Table[0].BatteryTemp;
 
-		for (i = 0; i <= 26; i++) {
+		for (i = 0; i <= last; i++) {
 			if (Res >= Fg_Temperature_Table[i].TemperatureR) {
 				RES2 = Fg_Temperature_Table[i].TemperatureR;
 				TMP2 = Fg_Temperature_Table[i].BatteryTemp;
