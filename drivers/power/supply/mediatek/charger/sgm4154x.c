@@ -799,7 +799,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	struct power_supply_config cfg = { .of_node = dev->of_node };
 	struct sgm4154x *sgm;
 	const char *name;
-	int gpio, irq, part, ret;
+	int gpio, en_gpio, irq, part, ret;
 
 	if (!of_device_is_compatible(dev->of_node, "sgm,sgm4154x") ||
 	    client->addr != 0x1a ||
@@ -831,6 +831,16 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret) {
 		dev_err(dev, "unexpected JD P10 GPIO description: %d\n", ret);
 		return ret;
+	}
+	/* JD_K127: match stock probe: request chg-en gpio and drive it low */
+	en_gpio = of_get_named_gpio(dev->of_node, "sgm,chg-en-gpio", 0);
+	if (en_gpio >= 0) {
+		ret = devm_gpio_request_one(dev, en_gpio, GPIOF_OUT_INIT_LOW,
+					    "sgm4154x-chg-en");
+		if (ret) {
+			dev_err(dev, "chg-en gpio%d request failed: %d\n", en_gpio, ret);
+			return ret;
+		}
 	}
 	gpio = of_get_named_gpio(dev->of_node, "sgm,irq-gpio", 0);
 	if (gpio < 0)
