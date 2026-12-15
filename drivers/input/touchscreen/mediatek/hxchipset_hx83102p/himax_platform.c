@@ -801,26 +801,7 @@ static int himax_common_local_init(void)
 	int retval;
 
 	I("[Himax] Himax_ts SPI Touchscreen Driver local init\n");
-	{
-		int jd_req, jd_dir = -999, jd_val = -1;
-		jd_req = gpio_request(92, "jd_dsi_te_en");
-		if (jd_req == 0) {
-			jd_dir = gpio_direction_output(92, 1);
-			gpio_set_value(92, 1);
-			jd_val = gpio_get_value(92);
-		}
-		pr_err("JD_K74 te_enable gpio92 req=%d dir=%d val=%d\n", jd_req, jd_dir, jd_val);
-	}
-	{
-		int jd_g[4]={97,86,92,107}; int jd_k; int jd_r[4]={-9,-9,-9,-9}; int jd_v[4]={-1,-1,-1,-1};
-		for (jd_k=0; jd_k<4; jd_k++) {
-			jd_r[jd_k]=gpio_request(jd_g[jd_k], "jd_k102_panel");
-			if (jd_r[jd_k]==0) { gpio_direction_output(jd_g[jd_k], 1); gpio_set_value(jd_g[jd_k], 1); jd_v[jd_k]=gpio_get_value(jd_g[jd_k]); }
-			pr_err("JD_K102 gpio=%d req=%d val=%d", jd_g[jd_k], jd_r[jd_k], jd_v[jd_k]);
-			msleep_interruptible(jd_k==0?30:(jd_k==1?20:30));
-		}
-		pr_err("JD_K102 panel seq done 97/86/92/107=1");
-	}
+	/* JD_K125: removed obsolete K74/K102 GPIO diagnostic pulls (92/97/86/107) */
 
 	(*kp_tpd)->reg = regulator_get((*kp_tpd)->tpd_dev, "vtouch");
 	retval = regulator_set_voltage((*kp_tpd)->reg, 2800000, 2800000);
