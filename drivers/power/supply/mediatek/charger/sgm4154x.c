@@ -475,6 +475,9 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
 	if (!ret)
+		/* JD_K132: stock IIN register value 0x17 (2400mA input limit) only */
+		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x17);
+	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
 	if (ret)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
