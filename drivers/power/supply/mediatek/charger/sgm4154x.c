@@ -63,8 +63,6 @@ struct sgm4154x {
 	int previous[3];
 	unsigned int previous_irq[3];
 	u8 seen;
-	/* Last DPDM classification; CHARGER_UNKNOWN (0) until detect completes. */
-	int ext_type;
 };
 
 static bool sgm_supported(u8 id)
@@ -119,8 +117,10 @@ static int sgm_source(u8 status)
 		return CHARGING_HOST;
 	case 3:
 	case 4:
-	case 6:
 		return STANDARD_CHARGER;
+	case 6:
+		/* Observed with a configured USB data host on JD P10. */
+		return CHARGER_UNKNOWN;
 	case 5:
 		return NONSTANDARD_CHARGER;
 	default:
@@ -293,10 +293,12 @@ static int sgm_done(struct charger_device *chg, bool *done)
 
 static int sgm_ext_type(struct charger_device *chg)
 {
-	struct sgm4154x *sgm = charger_get_data(chg);
+	/* Sleepable manager/PSY read. The atomic battery notifier never
+	 * enters the charger class. Do not reuse a previous cable's type.
+	 */
+	int reg = sgm_read(charger_get_data(chg), SGM_STATUS);
 
-	/* Atomic notifier context: never sleep on I2C here. */
-	return READ_ONCE(sgm->ext_type);
+	return reg < 0 ? reg : sgm_source(reg);
 }
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
@@ -366,9 +368,7 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 				break;
 		}
 	}
-	ret = sgm_source(reg08);
-	WRITE_ONCE(sgm->ext_type, ret);
-	return ret;
+	return sgm_source(reg08);
 }
 
 static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
