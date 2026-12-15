@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/of_gpio.h>
 #include <linux/power_supply.h>
+#include <linux/pm_wakeup.h>
 
 #include <mt-plat/v1/charger_class.h>
 #include <mt-plat/v1/charger_type.h>
@@ -65,6 +66,7 @@ struct sgm4154x {
 	u8 seen;
 	/* Last DPDM classification; CHARGER_UNKNOWN (0) until detect completes. */
 	int ext_type;
+	struct wakeup_source *otg_ws;
 };
 
 static bool sgm_supported(u8 id)
@@ -535,6 +537,42 @@ static int sgm_enable_safety_timer(struct charger_device *chg, bool en)
 			       en ? BIT(3) : 0);
 }
 
+static int sgm_enable_otg(struct charger_device *chg, bool en)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int ret;
+
+	/* OEM sgm4154x_enable_otg @0xffffff8008bef8a4: REG01 bit5 + OTG wakelock. */
+	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(5), en ? BIT(5) : 0);
+	if (!ret) {
+		if (sgm->otg_ws) {
+			if (en)
+				__pm_stay_awake(sgm->otg_ws);
+			else
+				__pm_relax(sgm->otg_ws);
+		}
+		dev_info_ratelimited(&sgm->client->dev, "otg %s\n",
+				     en ? "enabled" : "disabled");
+	}
+	return ret;
+}
+
+static int sgm_set_boost_current_limit(struct charger_device *chg, u32 uA)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+
+	/* OEM @0xffffff8008bef928: REG02 bit7, 500 mA or 1200 mA. */
+	switch (uA) {
+	case 500000:
+		return sgm_update_bits(sgm, SGM_ICHG, BIT(7), 0);
+	case 1200000:
+		return sgm_update_bits(sgm, SGM_ICHG, BIT(7), BIT(7));
+	default:
+		/* OEM @0xffffff8008bef928 returns 0 and writes nothing. */
+		return 0;
+	}
+}
+
 static int sgm_charge_init(struct sgm4154x *sgm)
 {
 	int ret;
@@ -578,6 +616,8 @@ static const struct charger_ops sgm_ops = {
 	.set_mivr = sgm_set_mivr,
 	.kick_wdt = sgm_kick_wdt,
 	.enable_safety_timer = sgm_enable_safety_timer,
+	.enable_otg = sgm_enable_otg,
+	.set_boost_current_limit = sgm_set_boost_current_limit,
 #endif
 };
 
@@ -870,6 +910,11 @@ static int sgm_check_pins(struct device_node *node)
 	return ret;
 }
 
+static void sgm_unregister_otg_ws(void *ws)
+{
+	wakeup_source_unregister(ws);
+}
+
 static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 {
 	struct device *dev = &client->dev;
@@ -896,6 +941,12 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return -ENOMEM;
 	sgm->client = client;
 	mutex_init(&sgm->io_lock);
+	sgm->otg_ws = wakeup_source_register(NULL, "sgm415xx_otg_wakelock");
+	if (!sgm->otg_ws)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(dev, sgm_unregister_otg_ws, sgm->otg_ws);
+	if (ret)
+		return ret;
 	part = sgm_read(sgm, SGM_ID);
 	if (part < 0)
 		return part;
