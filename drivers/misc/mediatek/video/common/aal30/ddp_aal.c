@@ -1418,6 +1418,9 @@ void disp_aal_notify_backlight_changed(int bl_1024)
 	unsigned long flags;
 	int max_backlight;
 	unsigned int service_flags;
+#if defined(CONFIG_JD_P10_BL_10BIT) && !defined(FACTORY_VERSION_ENABLE)
+	int request = bl_1024;
+#endif
 
 	/* pr_debug("disp_aal_notify_backlight_changed: %d/1023", bl_1024); */
 	disp_aal_notify_backlight_log(bl_1024);
@@ -1446,6 +1449,15 @@ void disp_aal_notify_backlight_changed(int bl_1024)
 		/* AAL Service is not running */
 		if (atomic_read(&g_led_mode) == MT65XX_LED_MODE_CUST_LCM)
 			backlight_brightness_set_with_lock(bl_1024);
+#if defined(CONFIG_JD_P10_BL_10BIT) && !defined(FACTORY_VERSION_ENABLE)
+		else if (atomic_read(&g_led_mode) == MT65XX_LED_MODE_CUST_BLS_PWM &&
+			 request > 0 && request <= 2047) {
+			/* Scale once before applying the existing PWM ceiling. */
+			int duty = DIV_ROUND_CLOSEST(request * 1023, 2047);
+
+			backlight_brightness_set(min(bl_1024, max(1, duty)));
+		}
+#endif
 		else
 			backlight_brightness_set(bl_1024);
 	}

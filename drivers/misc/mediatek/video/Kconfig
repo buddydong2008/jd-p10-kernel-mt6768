@@ -93,6 +93,15 @@ config MTK_AAL_SUPPORT
 	  This feature requires the cowork of AAL user-space algorithm process.
 	  Please also turn on MTK_AAL_SUPPORT in ProjectConfig.mk.
 
+config JD_P10_BL_10BIT
+	bool "JD P10 11-bit LED to 10-bit fallback PWM experiment"
+	depends on MACH_MT6768 && MTK_AAL_SUPPORT
+	default n
+	help
+	  On JD P10 only, map non-factory LED levels to the 10-bit BLS
+	  range while AAL is inactive. Keep AAL metadata and caps intact.
+	  Use only with a recovery UI configured for 0..2047 brightness.
+
 config MTK_OD_SUPPORT
 	bool "support od"
 	default n
