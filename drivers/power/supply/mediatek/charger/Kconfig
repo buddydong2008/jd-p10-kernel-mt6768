@@ -263,6 +263,16 @@ config JD_P10_P0_SUPPLIES
 	  No TCPC, charging control, PD policy or temperature control.
 	  For isolated tests only. Keep disabled on production kernels.
 
+config JD_P10_CHG_ACTIVE
+	bool "JD P10 SGM4154x active charge control (bench)"
+	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311
+	help
+	  Wire the SGM4154x write operations into the existing MTK switch
+	  charging algorithm: enable, input/charge current, CV, MIVR, watchdog
+	  and safety timer. Mirrors OEM register conversions and limits.
+	  No OTG, role swap, PD policy or custom thermal policy.
+	  Engineering bench use only. Keep disabled on production kernels.
+
 config LOAD_SWITCH_RT9750
 	bool "Load Switch Driver for Richtek RT9750"
 	depends on MTK_CHARGER

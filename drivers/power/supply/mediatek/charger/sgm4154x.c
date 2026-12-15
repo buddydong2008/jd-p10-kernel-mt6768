@@ -19,7 +19,11 @@ extern int hw_charging_get_charger_type(void);
 #define SGM_IIN		0x00
 #define SGM_CTRL	0x01
 #define SGM_ICHG	0x02
+#define SGM_PRE_TERM	0x03
+#define SGM_VREG	0x04
 #define SGM_TIMER	0x05
+#define SGM_VINDPM	0x06
+#define SGM_VINDPM_OS	0x0f
 #define SGM_STATUS	0x08
 #define SGM_VBUS	0x0a
 #define SGM_ID		0x0b
@@ -281,6 +285,206 @@ static int sgm_ext_type(struct charger_device *chg)
 	return reg < 0 ? reg : sgm_source(reg);
 }
 
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+/* Bench active control: mirror the OEM SGM4154x register semantics. */
+#define SGM_MAX_ICHG_UA	3780000
+#define SGM_MAX_CV_UV	4624000
+
+static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+{
+	int old, new, ret;
+
+	mutex_lock(&sgm->io_lock);
+	old = i2c_smbus_read_byte_data(sgm->client, reg);
+	if (old < 0) {
+		ret = old;
+		dev_err_ratelimited(&sgm->client->dev,
+				    "update read %02x failed: %d\n", reg, ret);
+		goto out;
+	}
+	new = (old & ~mask) | (val & mask);
+	if (new == old) {
+		ret = 0;
+		goto out;
+	}
+	ret = i2c_smbus_write_byte_data(sgm->client, reg, new);
+	if (ret < 0)
+		dev_err_ratelimited(&sgm->client->dev,
+				    "update write %02x=%02x failed: %d\n",
+				    reg, new, ret);
+out:
+	mutex_unlock(&sgm->io_lock);
+	return ret;
+}
+
+static u8 sgm_ichg_code(u32 ua)
+{
+	if (ua > SGM_MAX_ICHG_UA)
+		ua = SGM_MAX_ICHG_UA;
+	if (ua <= 40000)
+		return ua / 5000;
+	if (ua <= 110000)
+		return 8 + (ua - 40000) / 10000;
+	if (ua <= 270000)
+		return 15 + (ua - 110000) / 20000;
+	if (ua <= 540000)
+		return 23 + (ua - 270000) / 30000;
+	if (ua <= 1500000)
+		return 32 + (ua - 540000) / 60000;
+	if (ua <= 2940000)
+		return 48 + (ua - 1500000) / 120000;
+	return 61;
+}
+
+static int sgm_set_charging_current(struct charger_device *chg, u32 ua)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	u8 code = sgm_ichg_code(ua);
+	int ret;
+
+	ret = sgm_update_bits(sgm, SGM_ICHG, 0x3f, code);
+	if (!ret)
+		dev_info_ratelimited(&sgm->client->dev,
+				     "set ichg uA=%u code=%u\n", ua, code);
+	return ret;
+}
+
+static int sgm_set_input_current(struct charger_device *chg, u32 ua)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	u8 idx;
+	int ret;
+
+	if (ua < 100000 || ua > 3200000)
+		return -EINVAL;
+	idx = (ua - 100000) / 100000;
+	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, idx);
+	if (!ret)
+		dev_info_ratelimited(&sgm->client->dev,
+				     "set iindpm uA=%u idx=%u\n", ua, idx);
+	return ret;
+}
+
+static int sgm_set_constant_voltage(struct charger_device *chg, u32 uv)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	u8 code;
+	int ret;
+
+	if (uv > SGM_MAX_CV_UV)
+		uv = SGM_MAX_CV_UV;
+	if (uv < 3856000)
+		code = 0;
+	else
+		code = ((uv - 3856000) / 32000) << 3;
+	ret = sgm_update_bits(sgm, SGM_VREG, 0xf8, code);
+	if (!ret)
+		dev_info_ratelimited(&sgm->client->dev,
+				     "set vreg uV=%u code=%02x\n", uv, code);
+	return ret;
+}
+
+static int sgm_get_constant_voltage(struct charger_device *chg, u32 *uv)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int reg = sgm_read(sgm, SGM_VREG);
+	u8 code;
+
+	if (reg < 0)
+		return reg;
+	code = (reg >> 3) & 0x1f;
+	if (code == 0xf)
+		*uv = 4352000;
+	else if ((reg & 0xff) <= 0xc7)
+		*uv = 3856000 + code * 32000;
+	else
+		*uv = 0;
+	return 0;
+}
+
+static int sgm_set_mivr(struct charger_device *chg, u32 uv)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	u32 base, use = uv;
+	u8 os, idx;
+	int ret;
+
+	if (uv < 3900000 || uv > 12000000)
+		return -EINVAL;
+	if (uv < 5900000) {
+		os = 0;
+		base = 3900000;
+		use = 4200000;
+	} else if (uv < 7500000) {
+		os = 1;
+		base = 5900000;
+	} else if (uv < 10500000) {
+		os = 2;
+		base = 7500000;
+	} else {
+		os = 3;
+		base = 10500000;
+	}
+	idx = (use - base) / 100000;
+	ret = sgm_update_bits(sgm, SGM_VINDPM_OS, 0x03, os);
+	if (ret)
+		return ret;
+	ret = sgm_update_bits(sgm, SGM_VINDPM, 0x0f, idx);
+	if (!ret)
+		dev_info_ratelimited(&sgm->client->dev,
+				     "set mivr uV=%u os=%u code=%u\n", uv, os, idx);
+	return ret;
+}
+
+static int sgm_enable(struct charger_device *chg, bool en)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int ret;
+
+	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(4), en ? BIT(4) : 0);
+	if (ret)
+		return ret;
+	ret = sgm_update_bits(sgm, SGM_IIN, BIT(7), en ? 0 : BIT(7));
+	if (!ret)
+		dev_info_ratelimited(&sgm->client->dev,
+				     "charge %s\n", en ? "enabled" : "disabled");
+	return ret;
+}
+
+static int sgm_kick_wdt(struct charger_device *chg)
+{
+	return sgm_update_bits(charger_get_data(chg), SGM_CTRL, BIT(6), BIT(6));
+}
+
+static int sgm_enable_safety_timer(struct charger_device *chg, bool en)
+{
+	return sgm_update_bits(charger_get_data(chg), SGM_TIMER, BIT(3),
+			       en ? BIT(3) : 0);
+}
+
+static int sgm_charge_init(struct sgm4154x *sgm)
+{
+	int ret;
+
+	/* Match the OEM probe: no watchdog, 180 mA precharge/termination,
+	 * 200 mV recharge threshold, OVP 11 (6.55 V).
+	 */
+	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
+	if (ret)
+		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
+	else
+		dev_info(&sgm->client->dev,
+			 "active charge control: watchdog off, pre/term=180 mA, VRECHG=200 mV, OVP=11\n");
+	return ret;
+}
+#endif
+
 static const struct charger_ops sgm_ops = {
 	.is_enabled = sgm_enabled,
 	.is_safety_timer_enabled = sgm_timer,
@@ -288,6 +492,16 @@ static const struct charger_ops sgm_ops = {
 	.get_input_current = sgm_input,
 	.is_charging_done = sgm_done,
 	.get_ext_chgtyp = sgm_ext_type,
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	.enable = sgm_enable,
+	.set_charging_current = sgm_set_charging_current,
+	.set_constant_voltage = sgm_set_constant_voltage,
+	.get_constant_voltage = sgm_get_constant_voltage,
+	.set_input_current = sgm_set_input_current,
+	.set_mivr = sgm_set_mivr,
+	.kick_wdt = sgm_kick_wdt,
+	.enable_safety_timer = sgm_enable_safety_timer,
+#endif
 };
 
 static const struct charger_properties sgm_props = {
@@ -588,7 +802,11 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	    strcmp(name, "primary_chg"))
 		return -ENODEV;
 	if (!i2c_check_functionality(client->adapter,
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+				     I2C_FUNC_SMBUS_BYTE_DATA))
+#else
 				     I2C_FUNC_SMBUS_READ_BYTE_DATA))
+#endif
 		return -EOPNOTSUPP;
 
 	sgm = devm_kzalloc(dev, sizeof(*sgm), GFP_KERNEL);
@@ -629,6 +847,11 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	ret = sgm_charge_init(sgm);
+	if (ret)
+		return ret;
+#endif
 	sgm_capture(sgm, false);
 	i2c_set_clientdata(client, sgm);
 	ret = device_create_file(dev, &dev_attr_p0_snapshot);
@@ -661,8 +884,13 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
+		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
+#else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
 		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
+#endif
 	power_supply_changed(sgm->psy);
 	return 0;
 }
