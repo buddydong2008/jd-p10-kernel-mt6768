@@ -1095,7 +1095,8 @@ static int husb311_get_message(struct tcpc_device *tcpc, uint32_t *payload,
 	if (rv < 0)
 		return rv;
 	cnt = buf[0];
-	if (cnt < 3 || cnt > 31) {
+	/* Drop a zero header before the PD queue. Keep the link up. */
+	if (cnt < 3 || cnt > 31 || (!buf[2] && !buf[3])) {
 		tcpci_alert_status_clear(tcpc, alert_rx);
 		return -EPROTO;
 	}
