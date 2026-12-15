@@ -960,8 +960,7 @@ static int husb311_set_vconn(struct tcpc_device *tcpc, int enable)
 	int rv;
 	int data;
 
-	if (enable)
-		return -EOPNOTSUPP;
+	/* K143: match stock husb311_set_vconn (no enable guard). */
 	data = husb311_i2c_read8(tcpc, TCPC_V10_REG_POWER_CTRL);
 	if (data < 0)
 		return data;
