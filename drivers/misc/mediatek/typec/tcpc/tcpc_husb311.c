@@ -1070,18 +1070,12 @@ static int husb311_protocol_reset(struct tcpc_device *tcpc)
 
 static int husb311_set_rx_enable(struct tcpc_device *tcpc, uint8_t enable)
 {
-	int ret = 0;
+	int ret;
 
-	if (enable)
-		return -EOPNOTSUPP;
-
-	if (ret == 0)
-		ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_RX_DETECT, enable);
-
-	if ((ret == 0) && (!enable)) {
-		husb311_protocol_reset(tcpc);
+	/* Match stock 08a05d60: write RX_DETECT, gate clock on disable only. */
+	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_RX_DETECT, enable);
+	if ((ret == 0) && (!enable))
 		ret = husb311h_set_clock_gating(tcpc, true);
-	}
 
 	return ret;
 }
@@ -1134,7 +1128,10 @@ static int husb311_set_bist_carrier_mode(
 #ifdef CONFIG_USB_PD_RETRY_CRC_DISCARD
 static int husb311_retransmit(struct tcpc_device *tcpc)
 {
-	return -EOPNOTSUPP;
+	/* Match stock 08a06174: retransmit SOP with current retry count. */
+	return husb311_i2c_write8(tcpc, TCPC_V10_REG_TRANSMIT,
+			TCPC_V10_REG_TRANSMIT_SET(
+			tcpc->pd_retry_count, TCPC_TX_SOP));
 }
 #endif
 
@@ -1149,7 +1146,32 @@ struct tcpc_transmit_packet {
 static int husb311_transmit(struct tcpc_device *tcpc,
 	enum tcpm_transmit_type type, uint16_t header, const uint32_t *data)
 {
-	return -EOPNOTSUPP;
+	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
+	int rv;
+	int data_cnt;
+	struct tcpc_transmit_packet packet;
+
+	/* Match stock 08a05f5c / rt1711_transmit. */
+	if (type < TCPC_TX_HARD_RESET) {
+		data_cnt = sizeof(uint32_t) * PD_HEADER_CNT(header);
+
+		packet.cnt = data_cnt + sizeof(uint16_t);
+		packet.msg_header = header;
+
+		if (data_cnt > 0)
+			memcpy(packet.data, (uint8_t *) data, data_cnt);
+
+		rv = husb311_block_write(chip->client,
+				TCPC_V10_REG_TX_BYTE_CNT,
+				packet.cnt + 1, (uint8_t *) &packet);
+		if (rv < 0)
+			return rv;
+	}
+
+	rv = husb311_i2c_write8(tcpc, TCPC_V10_REG_TRANSMIT,
+			TCPC_V10_REG_TRANSMIT_SET(
+			tcpc->pd_retry_count, type));
+	return rv;
 }
 
 static int husb311_set_bist_test_mode(struct tcpc_device *tcpc, bool en)
