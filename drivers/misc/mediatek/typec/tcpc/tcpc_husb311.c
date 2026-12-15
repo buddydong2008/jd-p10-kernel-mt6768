@@ -905,8 +905,24 @@ static int husb311_set_cc(struct tcpc_device *tcpc, int pull)
 
 	HUSB311_INFO("pull = 0x%02X\n", pull);
 	pull = TYPEC_CC_PULL_GET_RES(pull);
-	if (pull != TYPEC_CC_RD && pull != TYPEC_CC_OPEN)
+	if (pull != TYPEC_CC_RP && pull != TYPEC_CC_RD &&
+	    pull != TYPEC_CC_OPEN && pull != TYPEC_CC_DRP)
 		return -EOPNOTSUPP;
+	if (pull == TYPEC_CC_DRP) {
+		data = TCPC_V10_REG_ROLE_CTRL_RES_SET(1, rp_lvl,
+					      TYPEC_CC_RD, TYPEC_CC_RD);
+		ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, data);
+		if (ret < 0)
+			return ret;
+#ifdef CONFIG_TCPC_VSAFE0V_DETECT_IC
+		ret = husb311_enable_vsafe0v_detect(tcpc, false);
+		if (ret < 0)
+			return ret;
+#endif
+		/* JD K137: stock writes COMMAND=0x99 (LOOK_CONNECTION) after DRP. */
+		return husb311_i2c_write8(tcpc, TCPC_V10_REG_COMMAND,
+					  TCPM_CMD_LOOK_CONNECTION);
+	}
 	pull1 = pull2 = pull;
 	data = TCPC_V10_REG_ROLE_CTRL_RES_SET(0, rp_lvl, pull1, pull2);
 	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, data);
@@ -1253,8 +1269,11 @@ static int husb311_tcpcdev_init(struct husb311_chip *chip, struct device *dev)
 	desc = devm_kzalloc(dev, sizeof(*desc), GFP_KERNEL);
 	if (!desc)
 		return -ENOMEM;
-	/* No source policy before the charging path is validated. */
-	desc->role_def = TYPEC_ROLE_SNK;
+	/* JD K137: match stock DT role_def (TrySRC) instead of forced sink-only. */
+	desc->role_def = TYPEC_ROLE_TRY_SRC;
+	if (of_property_read_u32(np, "tcpc,role_def", &val) >= 0 &&
+	    val > TYPEC_ROLE_UNKNOWN && val < TYPEC_ROLE_NR)
+		desc->role_def = val;
 
 	if (of_property_read_u32(np, "tcpc,notifier_supply_num", &val) >= 0)
 		desc->notifier_supply_num = val;
