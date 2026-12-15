@@ -373,9 +373,21 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 
 static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
 {
-	if (!en)
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int ret;
+
+	if (!en) {
+		WRITE_ONCE(sgm->ext_type, CHARGER_UNKNOWN);
+		pr_info("JD_K142F detach ext_type=UNKNOWN\n");
 		return 0;
-	return sgm_dpdm_detect(charger_get_data(chg));
+	}
+	ret = sgm_dpdm_detect(sgm);
+	if (ret < 0) {
+		pr_warn("JD_K142F attach dpdm ret=%d\n", ret);
+		return ret;
+	}
+	pr_info("JD_K142F attach type=%d\n", ret);
+	return 0;
 }
 
 static u8 sgm_ichg_code(u32 ua)

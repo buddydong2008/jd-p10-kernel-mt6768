@@ -270,6 +270,12 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 				info->data.ac_charger_input_current;
 		pdata->charging_current_limit =
 				info->data.ac_charger_current;
+		/* K142F: CONFIG_CHARGER_SGM415XX skips usb_psy lookup in
+		 * mtk_charger_probe; treat missing usb_psy as plain DCP.
+		 */
+		if (!info->usb_psy) {
+			pdata->charging_current_limit = 2000000;
+		} else
 		switch (info->usb_psy->desc->type) {
 		case POWER_SUPPLY_TYPE_USB_HVDCP:
 				pdata->input_current_limit = 2000000;

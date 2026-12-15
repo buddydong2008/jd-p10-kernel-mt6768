@@ -844,6 +844,11 @@ static int chgdet_task_threadfn(void *data)
 			charger_manager_enable_chg_type_det(attach);
 #else
 		mtk_pmic_enable_chr_type_det(attach);
+		/* K142: cached ext_type must refresh on Type-C attach/detach even
+		 * on the PMIC dummy-detector configuration.
+		 */
+		if (cti->chg_consumer)
+			charger_manager_enable_chg_type_det(attach);
 #endif
 		pm_relax(cti->dev);
 	}
