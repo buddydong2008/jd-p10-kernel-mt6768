@@ -257,10 +257,11 @@ config JD_P10_PORT_OBSERVE
 
 config JD_P10_P0_SUPPLIES
 	bool "JD P10 passive CHRDET power supply views"
-	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311
+	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET
 	help
 	  Expose a limited diagnostic view of cable, primary and USB state.
-	  No TCPC, charging control, PD policy or temperature control.
+	  In hybrid builds the native TCPC notifier setup stays active.
+	  No charging control, PD policy or temperature control.
 	  For isolated tests only. Keep disabled on production kernels.
 
 config JD_P10_CHG_ACTIVE

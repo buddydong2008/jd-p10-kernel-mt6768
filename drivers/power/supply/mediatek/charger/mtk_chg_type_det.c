@@ -1179,9 +1179,7 @@ static int mt_charger_probe(struct platform_device *pdev)
 	mt_chg->chg_online = false;
 	mt_chg->chg_type = CHARGER_UNKNOWN;
 	mt_chg->chg1_dev = NULL;
-#ifdef CONFIG_JD_P10_P0_SUPPLIES
-	return jd_register_supplies(pdev, mt_chg);
-#elif defined(CONFIG_TCPC_CLASS) && defined(CONFIG_CHARGER_SGM415XX)
+#if defined(CONFIG_TCPC_CLASS) && defined(CONFIG_CHARGER_SGM415XX)
 	/* Native path requires a real port. Avoid transient supply publication
 	 * on each deferred probe. Leave the native notifier lookup intact.
 	 */
@@ -1192,6 +1190,19 @@ static int mt_charger_probe(struct platform_device *pdev)
 			return -EPROBE_DEFER;
 		put_device(&port->dev);
 	}
+#endif
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+	/* K140: publish the diagnostic supply views, then keep the native TCPC
+	 * notifier/timeout setup below alive in hybrid builds.
+	 */
+	ret = jd_register_supplies(pdev, mt_chg);
+	if (ret)
+		return ret;
+#ifndef CONFIG_TCPC_CLASS
+	return 0;
+#else
+	goto jd_after_supplies;
+#endif
 #endif
 #ifdef CONFIG_MTK_REVERSE_CHG_ENABLE
 	reverse_pinctrl = devm_pinctrl_get(&pdev->dev);
@@ -1287,6 +1298,9 @@ static int mt_charger_probe(struct platform_device *pdev)
 		goto err_usb_psy;
 	}
 
+#if defined(CONFIG_JD_P10_P0_SUPPLIES) && defined(CONFIG_TCPC_CLASS)
+jd_after_supplies:
+#endif
 	cti = devm_kzalloc(&pdev->dev, sizeof(*cti), GFP_KERNEL);
 	if (!cti) {
 		ret = -ENOMEM;
@@ -1391,13 +1405,21 @@ static int mt_charger_probe(struct platform_device *pdev)
 err_get_tcpc_dev:
 	devm_kfree(&pdev->dev, cti);
 err_no_mem:
+#ifndef CONFIG_JD_P10_P0_SUPPLIES
 	power_supply_unregister(mt_chg->usb_psy);
+#endif
 err_usb_psy:
+#ifndef CONFIG_JD_P10_P0_SUPPLIES
 	power_supply_unregister(mt_chg->ac_psy);
+#endif
 err_main_psy:
+#ifndef CONFIG_JD_P10_P0_SUPPLIES
 	power_supply_unregister(mt_chg->main_psy);
+#endif
 err_ac_psy:
+#ifndef CONFIG_JD_P10_P0_SUPPLIES
 	power_supply_unregister(mt_chg->chg_psy);
+#endif
 	return ret;
 }
 
@@ -1408,15 +1430,15 @@ static int mt_charger_remove(struct platform_device *pdev)
 
 #ifdef CONFIG_JD_P10_P0_SUPPLIES
 	jd_unregister_supplies(pdev);
-	return 0;
-#endif
+#else
 	power_supply_unregister(mt_charger->chg_psy);
 	power_supply_unregister(mt_charger->ac_psy);
 	power_supply_unregister(mt_charger->usb_psy);
 	power_supply_unregister(mt_charger->main_psy);
+#endif
 
 	pr_info("%s\n", __func__);
-	if (cti->chgdet_task) {
+	if (cti && cti->chgdet_task) {
 		kthread_stop(cti->chgdet_task);
 		atomic_inc(&cti->chgdet_cnt);
 		wake_up_interruptible(&cti->waitq);
