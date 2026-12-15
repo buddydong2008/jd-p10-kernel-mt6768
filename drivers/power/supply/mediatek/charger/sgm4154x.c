@@ -24,8 +24,11 @@ extern int hw_charging_get_charger_type(void);
 #define SGM_TIMER	0x05
 #define SGM_VINDPM	0x06
 #define SGM_VINDPM_OS	0x0f
+#define SGM_DPDM_CTRL	0x07
 #define SGM_STATUS	0x08
 #define SGM_VBUS	0x0a
+#define SGM_CHG_DET	0x0d
+#define SGM_DPDM_STAT	0x0e
 #define SGM_ID		0x0b
 #define SGM_PG		BIT(2)
 #define SGM_VBUS_GD	BIT(7)
@@ -103,13 +106,21 @@ static int sgm_source(u8 status)
 	if (!sgm_sink(status))
 		return CHARGER_UNKNOWN;
 
+	/* OEM sgm4154x_enable_chg_type_det jump table:
+	 * 0x20 SDP(1), 0x40 CDP(2), 0x60 DCP(4), 0x80 default(4),
+	 * 0xa0 UNKNOWN string but returns 3, 0xc0 DCP(4).
+	 */
 	switch (status >> 5) {
 	case 1:
 		return STANDARD_HOST;
 	case 2:
 		return CHARGING_HOST;
 	case 3:
+	case 4:
+	case 6:
 		return STANDARD_CHARGER;
+	case 5:
+		return NONSTANDARD_CHARGER;
 	default:
 		return CHARGER_UNKNOWN;
 	}
@@ -317,6 +328,51 @@ out:
 	return ret;
 }
 
+/* Mirror OEM sgm4154x_enable_chg_type_det: clear REG0D bits 1..4,
+ * retrigger DPDM through REG07 bit7, wait for REG0E bit7 with VBUS good
+ * (up to 11 rounds), then classify REG08.
+ */
+static int sgm_dpdm_detect(struct sgm4154x *sgm)
+{
+	int i, ret, reg08 = -1;
+
+	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0);
+	if (ret)
+		return ret;
+	for (i = 0; i < 11; i++) {
+		msleep(80);
+		ret = sgm_update_bits(sgm, SGM_DPDM_CTRL, 0x80, 0x80);
+		if (ret)
+			return ret;
+		msleep(20);
+		ret = sgm_read(sgm, SGM_DPDM_STAT);
+		if (ret < 0)
+			return ret;
+		reg08 = sgm_read(sgm, SGM_STATUS);
+		if (reg08 < 0)
+			return reg08;
+		dev_info(&sgm->client->dev,
+			 "sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg08=%02x\n",
+			 i + 1, !!(ret & 0x80), !!(ret & 0x80), reg08);
+		if (ret & 0x80) {
+			int vbus = sgm_read(sgm, SGM_VBUS);
+
+			if (vbus < 0)
+				return vbus;
+			if (vbus & SGM_VBUS_GD)
+				break;
+		}
+	}
+	return sgm_source(reg08);
+}
+
+static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
+{
+	if (!en)
+		return 0;
+	return sgm_dpdm_detect(charger_get_data(chg));
+}
+
 static u8 sgm_ichg_code(u32 ua)
 {
 	if (ua > SGM_MAX_ICHG_UA)
@@ -496,6 +552,7 @@ static const struct charger_ops sgm_ops = {
 	.is_charging_done = sgm_done,
 	.get_ext_chgtyp = sgm_ext_type,
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
+	.enable_chg_type_det = sgm_enable_chg_type_det,
 	.enable = sgm_enable,
 	.set_charging_current = sgm_set_charging_current,
 	.set_constant_voltage = sgm_set_constant_voltage,
@@ -859,6 +916,11 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = sgm_charge_init(sgm);
 	if (ret)
 		return ret;
+	ret = sgm_dpdm_detect(sgm);
+	if (ret < 0)
+		dev_warn(dev, "probe chg_type_det failed: %d\n", ret);
+	else
+		dev_info(dev, "probe chg_type_det type=%d\n", ret);
 #endif
 	sgm_capture(sgm, false);
 	i2c_set_clientdata(client, sgm);
