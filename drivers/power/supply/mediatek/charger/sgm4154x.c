@@ -56,6 +56,10 @@ struct sgm4154x {
 	struct power_supply *psy;
 	struct charger_device *chg;
 	struct mutex io_lock;
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	/* io_lock serializes both readers of the REG0E completion latch. */
+	bool dpdm_busy, dpdm_armed, dpdm_irq, dpdm_cancel;
+#endif
 	unsigned int irq_count, latch_errors;
 	int history, live, detection;
 	struct sgm_event events[SGM_EVENTS];
@@ -220,7 +224,12 @@ static void sgm_capture(struct sgm4154x *sgm, bool irq)
 		sgm->irq_count++;
 	sgm->history = sgm_read_locked(sgm, 9);
 	sgm->live = sgm_read_locked(sgm, 9);
-	sgm->detection = sgm_read_locked(sgm, 14);
+	sgm->detection = sgm_read_locked(sgm, SGM_DPDM_STAT);
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	if (irq && sgm->dpdm_armed && sgm->detection >= 0 &&
+	    (sgm->detection & BIT(7)))
+		sgm->dpdm_irq = true;
+#endif
 	if (irq) {
 		struct sgm_irq_row *row =
 			&sgm->rows[sgm->handled++ % SGM_IRQ_ROWS];
@@ -296,8 +305,18 @@ static int sgm_ext_type(struct charger_device *chg)
 	/* Sleepable manager/PSY read. The atomic battery notifier never
 	 * enters the charger class. Do not reuse a previous cable's type.
 	 */
-	int reg = sgm_read(charger_get_data(chg), SGM_STATUS);
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int reg;
 
+	mutex_lock(&sgm->io_lock);
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	if (sgm->dpdm_busy) {
+		mutex_unlock(&sgm->io_lock);
+		return -EAGAIN;
+	}
+#endif
+	reg = sgm_read_locked(sgm, SGM_STATUS);
+	mutex_unlock(&sgm->io_lock);
 	return reg < 0 ? reg : sgm_source(reg);
 }
 
@@ -306,11 +325,10 @@ static int sgm_ext_type(struct charger_device *chg)
 #define SGM_MAX_ICHG_UA	3780000
 #define SGM_MAX_CV_UV	4624000
 
-static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+static int sgm_update_locked(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
 {
 	int old, new, ret;
 
-	mutex_lock(&sgm->io_lock);
 	old = i2c_smbus_read_byte_data(sgm->client, reg);
 	if (old < 0) {
 		ret = old;
@@ -318,6 +336,9 @@ static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
 				    "update read %02x failed: %d\n", reg, ret);
 		goto out;
 	}
+	/* Never claim a detector command that was already in progress. */
+	if (reg == SGM_DPDM_CTRL && (old & BIT(7)))
+		return -EBUSY;
 	new = (old & ~mask) | (val & mask);
 	if (new == old) {
 		ret = 0;
@@ -329,53 +350,132 @@ static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
 				    "update write %02x=%02x failed: %d\n",
 				    reg, new, ret);
 out:
+	return ret;
+}
+
+static int sgm_update_bits(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+{
+	int ret;
+
+	mutex_lock(&sgm->io_lock);
+	ret = sgm_update_locked(sgm, reg, mask, val);
 	mutex_unlock(&sgm->io_lock);
 	return ret;
 }
 
-/* Mirror OEM sgm4154x_enable_chg_type_det: clear REG0D bits 1..4,
- * retrigger DPDM through REG07 bit7, wait for REG0E bit7 with VBUS good
- * (up to 11 rounds), then classify REG08.
+/*
+ * Bench variant: one bounded request. Do not issue another command while
+ * the charger or the IRQ thread may still be finishing the previous one.
+ * io_lock is never held across a wait. Do not infer current from completion.
  */
 static int sgm_dpdm_detect(struct sgm4154x *sgm)
 {
-	int i, ret, reg08 = -1;
+	int i, ret, ctrl, det, status;
+	bool seen = false;
 
-	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0);
-	if (ret)
-		return ret;
-	for (i = 0; i < 11; i++) {
-		msleep(80);
-		ret = sgm_update_bits(sgm, SGM_DPDM_CTRL, 0x80, 0x80);
-		if (ret)
-			return ret;
-		msleep(20);
-		ret = sgm_read(sgm, SGM_DPDM_STAT);
-		if (ret < 0)
-			return ret;
-		reg08 = sgm_read(sgm, SGM_STATUS);
-		if (reg08 < 0)
-			return reg08;
-		dev_info(&sgm->client->dev,
-			 "sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg08=%02x\n",
-			 i + 1, !!(ret & 0x80), !!(ret & 0x80), reg08);
-		if (ret & 0x80) {
-			int vbus = sgm_read(sgm, SGM_VBUS);
-
-			if (vbus < 0)
-				return vbus;
-			if (vbus & SGM_VBUS_GD)
-				break;
-		}
+	mutex_lock(&sgm->io_lock);
+	if (sgm->dpdm_busy) {
+		mutex_unlock(&sgm->io_lock);
+		return -EBUSY;
 	}
-	return sgm_source(reg08);
+	sgm->dpdm_busy = true;
+	sgm->dpdm_cancel = false;
+	sgm->dpdm_irq = false;
+	mutex_unlock(&sgm->io_lock);
+	msleep(80);
+	mutex_lock(&sgm->io_lock);
+	if (sgm->dpdm_cancel) {
+		ret = -ECANCELED;
+		goto out;
+	}
+	ret = sgm_read_locked(sgm, SGM_VBUS);
+	if (ret < 0)
+		goto out;
+	if (!(ret & SGM_VBUS_GD)) {
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = sgm_update_locked(sgm, SGM_CHG_DET, 0x1e, 0);
+	if (ret)
+		goto out;
+	/* Record, but never inherit, a completion from before the request. */
+	ret = sgm_read_locked(sgm, SGM_DPDM_STAT);
+	if (ret < 0)
+		goto out;
+	ret = sgm_update_locked(sgm, SGM_DPDM_CTRL, BIT(7), BIT(7));
+	if (ret)
+		goto out;
+	sgm->dpdm_armed = true;
+	for (i = 0; i < 11; i++) {
+		mutex_unlock(&sgm->io_lock);
+		msleep(i ? 80 : 20);
+		mutex_lock(&sgm->io_lock);
+		if (sgm->dpdm_cancel) {
+			ret = -ECANCELED;
+			goto out;
+		}
+		ret = sgm_read_locked(sgm, SGM_VBUS);
+		if (ret < 0)
+			goto out;
+		if (!(ret & SGM_VBUS_GD)) {
+			ret = -ENODEV;
+			goto out;
+		}
+		det = sgm_read_locked(sgm, SGM_DPDM_STAT);
+		if (det < 0) {
+			ret = det;
+			goto out;
+		}
+		seen |= !!(det & BIT(7));
+		if (!seen && !sgm->dpdm_irq)
+			continue;
+		ctrl = sgm_read_locked(sgm, SGM_DPDM_CTRL);
+		if (ctrl < 0) {
+			ret = ctrl;
+			goto out;
+		}
+		if (ctrl & BIT(7))
+			continue;
+		status = sgm_read_locked(sgm, SGM_STATUS);
+		if (status < 0) {
+			ret = status;
+			goto out;
+		}
+		if (!sgm_sink(status))
+			continue;
+		ret = sgm_read_locked(sgm, SGM_VBUS);
+		if (ret < 0)
+			goto out;
+		if (!(ret & SGM_VBUS_GD)) {
+			ret = -ENODEV;
+			goto out;
+		}
+		ret = sgm_source(status);
+		dev_info(&sgm->client->dev,
+			 "JD_DPDM polls=%d irq=%d poll=%d 07=%02x 08=%02x type=%d\n",
+			 i + 1, sgm->dpdm_irq, seen, ctrl, status, ret);
+		goto out;
+	}
+	ret = -ETIMEDOUT;
+out:
+	sgm->dpdm_armed = false;
+	sgm->dpdm_irq = false;
+	sgm->dpdm_busy = false;
+	mutex_unlock(&sgm->io_lock);
+	return ret;
 }
 
 static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
 {
-	if (!en)
-		return 0;
-	return sgm_dpdm_detect(charger_get_data(chg));
+	struct sgm4154x *sgm = charger_get_data(chg);
+
+	if (en)
+		return sgm_dpdm_detect(sgm);
+	mutex_lock(&sgm->io_lock);
+	sgm->dpdm_cancel = true;
+	sgm->dpdm_armed = false;
+	mutex_unlock(&sgm->io_lock);
+	return 0;
 }
 
 static u8 sgm_ichg_code(u32 ua)
