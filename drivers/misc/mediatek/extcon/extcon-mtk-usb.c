@@ -667,10 +667,48 @@ static void jd_p10_detect(struct work_struct *work)
 	int ret;
 
 #ifdef CONFIG_TCPC_HUSB311
-	ret = jd_p1_data_port(extcon, &present);
+	if (extcon->tcpc_dev) {
+		ret = jd_p1_data_port(extcon, &present);
+		/* JD_K136: hybrid mode keeps CHRDET data-role fallback until TCPC
+		 * reports a data-capable sink. */
+		if ((ret || !present) && IS_ENABLED(CONFIG_JD_P10_USB_CHRDET)) {
+			unsigned int chrdet = 0;
+			int cret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &chrdet,
+					PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
+			if (!cret) {
+				present = chrdet;
+				ret = 0;
+			} else {
+				ret = cret;
+			}
+		}
+	} else {
+#if defined(CONFIG_JD_P10_USB_CHRDET)
+		ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
+					  PMIC_RGS_CHRDET_MASK,
+					  PMIC_RGS_CHRDET_SHIFT);
+#else
+		ret = -ENODEV;
+#endif
+	}
 #else
 	ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
 				  PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
+#endif
+#ifdef CONFIG_TCPC_HUSB311
+	if (!extcon->tcpc_dev) {
+		struct tcpc_device *tdev = tcpc_dev_get_by_name("type_c_port0");
+		if (tdev) {
+			extcon->tcpc_nb.notifier_call = jd_p1_event;
+			if (register_tcp_dev_notifier(tdev, &extcon->tcpc_nb,
+						      TCP_NOTIFY_TYPE_USB) == 0) {
+				extcon->tcpc_dev = tdev;
+				dev_info(extcon->dev, "JD_USB TCPC late bind ok\n");
+			} else {
+				put_device(&tdev->dev);
+			}
+		}
+	}
 #endif
 	if (ret) {
 		extcon->jd_sample = -1;
@@ -795,18 +833,25 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 		extcon->tcpc_nb.notifier_call = jd_p1_event;
 		ret = register_tcp_dev_notifier(extcon->tcpc_dev,
 				&extcon->tcpc_nb, TCP_NOTIFY_TYPE_USB);
-	} else {
-		ret = -EPROBE_DEFER;
-	}
-	if (ret < 0) {
-		if (extcon->tcpc_dev)
+		if (ret < 0) {
 			put_device(&extcon->tcpc_dev->dev);
+			extcon->tcpc_dev = NULL;
+		}
+	}
+#if defined(CONFIG_JD_P10_USB_CHRDET)
+	if (extcon->tcpc_dev)
+		dev_info(dev, "JD_USB TCPC sink + MT6358 CHRDET hybrid active\n");
+	else
+		dev_info(dev, "JD_USB TCPC unavailable; using MT6358 CHRDET fallback\n");
+#else
+	if (!extcon->tcpc_dev) {
 		usb_role_switch_put(extcon->role_sw);
 		device_connection_remove(&extcon->dev_conn);
 		kfree(extcon->dev_conn.endpoint[0]);
-		return ret;
+		return -EPROBE_DEFER;
 	}
 	dev_info(dev, "JD_USB TCPC sink + SGM data detection active\n");
+#endif
 #else
 	dev_info(dev, "JD_USB MT6358 peripheral detection active\n");
 #endif
@@ -888,8 +933,9 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
 #ifdef CONFIG_TCPC_HUSB311
-	unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-				    TCP_NOTIFY_TYPE_USB);
+	if (extcon->tcpc_dev)
+		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+					    TCP_NOTIFY_TYPE_USB);
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
@@ -901,7 +947,8 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 	usb_role_switch_put(extcon->role_sw);
 #endif
 #ifdef CONFIG_TCPC_HUSB311
-	put_device(&extcon->tcpc_dev->dev);
+	if (extcon->tcpc_dev)
+		put_device(&extcon->tcpc_dev->dev);
 #endif
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
@@ -915,8 +962,9 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
 #ifdef CONFIG_TCPC_HUSB311
-	unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-				    TCP_NOTIFY_TYPE_USB);
+	if (extcon->tcpc_dev)
+		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+					    TCP_NOTIFY_TYPE_USB);
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);

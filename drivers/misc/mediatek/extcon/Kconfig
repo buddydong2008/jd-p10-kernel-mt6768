@@ -10,7 +10,7 @@ config JD_P10_USB_CHRDET
 	bool "JD P10 USB peripheral detection via MT6358 CHRDET"
 	depends on MACH_MT6768 && MTK_PMIC_CHIP_MT6358 && MTK_PMIC_COMMON
 	depends on EXTCON_MTK_USB=y && USB_MTK_HDRC=y && MTK_MUSB_DUAL_ROLE
-	depends on !TCPC_HUSB311 && !CHRDET_VBUS_DETECTION && !FPGA_EARLY_PORTING
+	depends on !CHRDET_VBUS_DETECTION && !FPGA_EARLY_PORTING
 	help
 	  For JD P10 K105 builds without a working Type-C controller.
 	  Use the PMIC cable status for USB device mode only. This replaces

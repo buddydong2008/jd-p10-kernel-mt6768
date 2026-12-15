@@ -265,7 +265,7 @@ config JD_P10_P0_SUPPLIES
 
 config JD_P10_CHG_ACTIVE
 	bool "JD P10 SGM4154x active charge control (bench)"
-	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311
+	depends on CHARGER_SGM415XX && (JD_P10_USB_CHRDET || TCPC_HUSB311)
 	help
 	  Wire the SGM4154x write operations into the existing MTK switch
 	  charging algorithm: enable, input/charge current, CV, MIVR, watchdog
