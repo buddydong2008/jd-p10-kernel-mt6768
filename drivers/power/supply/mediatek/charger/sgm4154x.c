@@ -471,6 +471,9 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	 */
 	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
 	if (!ret)
+		/* JD_K131: stock ICHG register value 0x34 (2040mA -> REG02=0xb4) only */
+		ret = sgm_update_bits(sgm, SGM_ICHG, 0x3f, 0x34);
+	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
