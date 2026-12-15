@@ -288,3 +288,11 @@ config CHARGER_MM8013
 	  Say Y to enable
 	  mm8013 driver.
 	  Set to Yes if MM8013 is used.
+
+config JD_P10_IRQ_QUIET
+	bool "JD P10 SGM4154x quiet IRQ thread (bench)"
+	depends on CHARGER_SGM415XX && JD_P10_USB_CHRDET && !TCPC_HUSB311
+	help
+	  Threaded SGM4154x IRQ handler only counts interrupts; it does not
+	  read REG09/REG0E or call power_supply_changed. Single-variable
+	  diagnostic for the irq153 startup storm. Keep disabled on production.

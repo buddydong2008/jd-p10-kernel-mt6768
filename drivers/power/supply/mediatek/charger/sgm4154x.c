@@ -755,9 +755,14 @@ static irqreturn_t sgm_irq(int irq, void *data)
 {
 	struct sgm4154x *sgm = data;
 
+#ifdef CONFIG_JD_P10_IRQ_QUIET
+	sgm->irq_count++;
+	return IRQ_HANDLED;
+#else
 	sgm_capture(sgm, true);
 	power_supply_changed(sgm->psy);
 	return IRQ_HANDLED;
+#endif
 }
 
 static void sgm_unregister(void *data)
