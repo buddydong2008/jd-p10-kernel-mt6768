@@ -891,6 +891,71 @@ static ssize_t p0_ibus_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(p0_ibus);
 
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+static ssize_t p0_ctrl_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	char cmd[16];
+	unsigned long val = 0;
+	int ret;
+
+	if (!sgm->chg)
+		return -ENODEV;
+	if (sscanf(buf, "%15s %lu", cmd, &val) < 1)
+		return -EINVAL;
+	if (!strcmp(cmd, "iin"))
+		ret = sgm_set_input_current(sgm->chg, val);
+	else if (!strcmp(cmd, "ichg"))
+		ret = sgm_set_charging_current(sgm->chg, val);
+	else if (!strcmp(cmd, "cv"))
+		ret = sgm_set_constant_voltage(sgm->chg, val);
+	else if (!strcmp(cmd, "mivr"))
+		ret = sgm_set_mivr(sgm->chg, val);
+	else if (!strcmp(cmd, "en"))
+		ret = sgm_enable(sgm->chg, !!val);
+	else if (!strcmp(cmd, "timer"))
+		ret = sgm_enable_safety_timer(sgm->chg, !!val);
+	else if (!strcmp(cmd, "wdt"))
+		ret = sgm_kick_wdt(sgm->chg);
+	else if (!strcmp(cmd, "boost"))
+		ret = sgm_set_boost_current_limit(sgm->chg, val);
+	else
+		return -EINVAL;
+	dev_info(&sgm->client->dev, "K158 p0_ctrl %s %lu -> %d\n",
+		 cmd, val, ret);
+	return ret < 0 ? ret : count;
+}
+
+static ssize_t p0_state_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	bool chip = false, en = false, timer = false, done = false;
+	u32 iin = 0, ichg = 0, cv = 0, ibus = 0;
+	int r_chip = -ENODEV, r_en = -ENODEV, r_timer = -ENODEV;
+	int r_done = -ENODEV, r_iin = -ENODEV, r_ichg = -ENODEV;
+	int r_cv = -ENODEV, r_ibus = -ENODEV;
+
+	if (sgm->chg) {
+		r_chip = sgm_is_chip_enabled(sgm->chg, &chip);
+		r_en = sgm_enabled(sgm->chg, &en);
+		r_timer = sgm_timer(sgm->chg, &timer);
+		r_done = sgm_done(sgm->chg, &done);
+		r_iin = sgm_input(sgm->chg, &iin);
+		r_ichg = sgm_current(sgm->chg, &ichg);
+		r_cv = sgm_get_constant_voltage(sgm->chg, &cv);
+		r_ibus = sgm_ibus(sgm->chg, &ibus);
+	}
+	return scnprintf(buf, PAGE_SIZE,
+		"chip=%d(%d) en=%d(%d) timer=%d(%d) done=%d(%d) iin=%u(%d) ichg=%u(%d) cv=%u(%d) ibus=%u(%d)\n",
+		chip, r_chip, en, r_en, timer, r_timer, done, r_done,
+		iin, r_iin, ichg, r_ichg, cv, r_cv, ibus, r_ibus);
+}
+static DEVICE_ATTR(p0_ctrl, 0644, NULL, p0_ctrl_store);
+static DEVICE_ATTR_RO(p0_state);
+#endif
+
 /* Header = total kept. Rows = boottime_ns irq register_hex result_decimal. */
 static ssize_t p0_history_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
@@ -996,6 +1061,10 @@ static void sgm_remove_snapshot(void *dev)
 {
 #ifdef CONFIG_JD_P10_PORT_OBSERVE
 	device_remove_file(dev, &dev_attr_p0_limits);
+#endif
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	device_remove_file(dev, &dev_attr_p0_ctrl);
+	device_remove_file(dev, &dev_attr_p0_state);
 #endif
 	device_remove_file(dev, &dev_attr_p0_ibus);
 	device_remove_file(dev, &dev_attr_p0_irqs);
@@ -1167,7 +1236,16 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return ret;
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K157\n",
+	ret = device_create_file(dev, &dev_attr_p0_ctrl);
+	if (ret)
+		dev_warn(dev, "p0_ctrl unavailable: %d\n", ret);
+	ret = device_create_file(dev, &dev_attr_p0_state);
+	if (ret)
+		dev_warn(dev, "p0_state unavailable: %d\n", ret);
+#endif
+
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K158\n",
 		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
 #else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
