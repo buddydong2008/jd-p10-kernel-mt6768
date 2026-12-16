@@ -253,6 +253,21 @@ static int sgm_enabled(struct charger_device *chg, bool *en)
 	return 0;
 }
 
+static bool sgm_chip_enabled;
+
+static void sgm_clear_chip_enabled(void *unused)
+{
+	WRITE_ONCE(sgm_chip_enabled, false);
+}
+
+/* OEM sgm4154x_is_chip_enabled @0xffffff8008bef248: cached PN match flag. */
+static int sgm_is_chip_enabled(struct charger_device *chg, bool *en)
+{
+	(void)chg;
+	*en = READ_ONCE(sgm_chip_enabled);
+	return 0;
+}
+
 static int sgm_timer(struct charger_device *chg, bool *en)
 {
 	int reg = sgm_read(charger_get_data(chg), SGM_TIMER);
@@ -608,6 +623,68 @@ static int sgm_set_boost_current_limit(struct charger_device *chg, u32 uA)
 	}
 }
 
+/* OEM sgm4154x_en_pe_current_partern @0xffffff8008bef6b4. */
+static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int ret;
+
+	(void)sgm_update_bits(sgm, SGM_CTRL, BIT(4), BIT(4));
+	ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(7), BIT(7));
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"PE+ pattern REG0D init failed: %d\n", ret);
+		msleep(2500);
+		return ret;
+	}
+	if (is_inc)
+		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(6), BIT(6));
+	else
+		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(5), BIT(5));
+	msleep(2500);
+	return ret;
+}
+
+/* OEM sgm4154x_set_ta20_reset @0xffffff8008bef758. */
+static int sgm_reset_ta(struct charger_device *chg)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int reg, ret;
+
+	reg = sgm_read(sgm, SGM_IIN);
+	if (reg < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"TA20 reset read REG00 failed: %d\n", reg);
+		return reg;
+	}
+	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0);
+	msleep(300);
+	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, reg);
+	return ret;
+}
+
+/* OEM sgm4154x_dump_register @0xffffff8008bef99c: read-only 16-reg dump. */
+static int sgm_dump_registers(struct charger_device *chg)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	u8 vals[16];
+	int i, val, failed = 0;
+
+	memset(vals, 0, sizeof(vals));
+	for (i = 0; i < 16; i++) {
+		val = sgm_read(sgm, i);
+		if (val < 0) {
+			dev_err(&sgm->client->dev,
+				"dump reg%02x read failed: %d\n", i, val);
+			failed = 1;
+		} else {
+			vals[i] = val;
+		}
+	}
+	dev_info(&sgm->client->dev, "regs %*ph\n", 16, vals);
+	return failed;
+}
+
 static int sgm_charge_init(struct sgm4154x *sgm)
 {
 	int ret;
@@ -636,6 +713,7 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 
 static const struct charger_ops sgm_ops = {
 	.is_enabled = sgm_enabled,
+	.is_chip_enabled = sgm_is_chip_enabled,
 	.is_safety_timer_enabled = sgm_timer,
 	.get_charging_current = sgm_current,
 	.get_ibus_adc = sgm_ibus,
@@ -643,7 +721,10 @@ static const struct charger_ops sgm_ops = {
 	.is_charging_done = sgm_done,
 	.event = sgm_event,
 	.get_ext_chgtyp = sgm_ext_type,
+	.dump_registers = sgm_dump_registers,
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
+	.send_ta_current_pattern = sgm_send_ta_current_pattern,
+	.reset_ta = sgm_reset_ta,
 	.enable_chg_type_det = sgm_enable_chg_type_det,
 	.enable = sgm_enable,
 	.set_charging_current = sgm_set_charging_current,
@@ -982,6 +1063,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	    of_property_read_string(dev->of_node, "charger_name", &name) ||
 	    strcmp(name, "primary_chg"))
 		return -ENODEV;
+	WRITE_ONCE(sgm_chip_enabled, false);
 	if (!i2c_check_functionality(client->adapter,
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
 				     I2C_FUNC_SMBUS_BYTE_DATA))
@@ -1008,6 +1090,10 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		dev_err(dev, "unexpected REG0B=%02x\n", part);
 		return -ENODEV;
 	}
+	WRITE_ONCE(sgm_chip_enabled, true);
+	ret = devm_add_action_or_reset(dev, sgm_clear_chip_enabled, NULL);
+	if (ret)
+		return ret;
 
 	ret = sgm_check_pins(dev->of_node);
 	if (ret) {
@@ -1081,7 +1167,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return ret;
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K155\n",
+	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K157\n",
 		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
 #else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
