@@ -273,6 +273,41 @@ static int sgm_current(struct charger_device *chg, u32 *ua)
 	return 0;
 }
 
+/* OEM @0xffffff8008befae0: read REG02 and apply the ODM current table. */
+static int sgm_ibus(struct charger_device *chg, u32 *ua)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int reg = sgm_read(sgm, SGM_ICHG);
+
+	if (reg < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+				    "get ibus adc read failed: %d\n", reg);
+		return reg;
+	}
+	*ua = sgm_ichg_ua(reg);
+	return 0;
+}
+
+/*
+ * OEM sgm4154x_do_event @0xffffff8008bef64c: algorithm event 0/1
+ * (EVENT_EOC/EVENT_RECHARGE) becomes charger notify 2/3
+ * (CHARGER_DEV_NOTIFY_EOC/RECHG).
+ */
+static int sgm_event(struct charger_device *chg, u32 event, u32 args)
+{
+	switch (event) {
+	case 0:
+		charger_dev_notify(chg, 2);
+		break;
+	case 1:
+		charger_dev_notify(chg, 3);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
 static int sgm_input(struct charger_device *chg, u32 *ua)
 {
 	int reg = sgm_read(charger_get_data(chg), SGM_IIN);
@@ -603,8 +638,10 @@ static const struct charger_ops sgm_ops = {
 	.is_enabled = sgm_enabled,
 	.is_safety_timer_enabled = sgm_timer,
 	.get_charging_current = sgm_current,
+	.get_ibus_adc = sgm_ibus,
 	.get_input_current = sgm_input,
 	.is_charging_done = sgm_done,
+	.event = sgm_event,
 	.get_ext_chgtyp = sgm_ext_type,
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
 	.enable_chg_type_det = sgm_enable_chg_type_det,
@@ -757,6 +794,22 @@ static ssize_t p0_snapshot_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(p0_snapshot);
 
+static ssize_t p0_ibus_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+	u32 ua = 0;
+	int ret;
+
+	if (!sgm->chg)
+		return -ENODEV;
+	ret = charger_dev_get_ibus(sgm->chg, &ua);
+	if (ret)
+		return scnprintf(buf, PAGE_SIZE, "err=%d\n", ret);
+	return scnprintf(buf, PAGE_SIZE, "ibus=%u\n", ua);
+}
+static DEVICE_ATTR_RO(p0_ibus);
+
 /* Header = total kept. Rows = boottime_ns irq register_hex result_decimal. */
 static ssize_t p0_history_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
@@ -863,6 +916,7 @@ static void sgm_remove_snapshot(void *dev)
 #ifdef CONFIG_JD_P10_PORT_OBSERVE
 	device_remove_file(dev, &dev_attr_p0_limits);
 #endif
+	device_remove_file(dev, &dev_attr_p0_ibus);
 	device_remove_file(dev, &dev_attr_p0_irqs);
 	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
@@ -999,6 +1053,10 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret)
 		return ret;
 
+	ret = device_create_file(dev, &dev_attr_p0_ibus);
+	if (ret)
+		dev_warn(dev, "p0_ibus unavailable: %d\n", ret);
+
 	ret = device_create_file(dev, &dev_attr_p0_history);
 	if (ret)
 		dev_warn(dev, "p0_history unavailable: %d\n", ret);
@@ -1023,7 +1081,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return ret;
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
+	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K155\n",
 		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
 #else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
