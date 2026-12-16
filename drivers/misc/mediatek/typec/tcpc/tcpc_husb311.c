@@ -1378,6 +1378,69 @@ static void husb311_stop_irq(struct husb311_chip *chip)
 		cpu_idle_poll_ctrl(false);
 }
 
+
+static ssize_t p0_tcpc_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct husb311_chip *chip = dev_get_drvdata(dev);
+	struct i2c_client *client;
+	int len = 0, i, ret;
+	u8 b[2], st[6], v;
+	static const u8 words[] = { 0x00, 0x02, 0x04, 0x06, 0x08, 0x0a, 0xa3 };
+	static const u8 regs[] = { 0x90, 0x93, 0x95, 0x97, 0x99, 0x9b,
+		0x9d, 0x9e, 0xa1, 0xa2, 0xaf };
+
+	if (!chip || !chip->client)
+		return -ENODEV;
+	client = chip->client;
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"K166 p0_tcpc direct i2c read-only\n");
+	for (i = 0; i < ARRAY_SIZE(words); i++) {
+		ret = husb311_read_device(client, words[i], 2, b);
+		if (ret < 0)
+			len += scnprintf(buf + len, PAGE_SIZE - len,
+				"w%02x=ERR(%d)\n", words[i], ret);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len,
+				"w%02x=%02x%02x\n", words[i], b[1], b[0]);
+	}
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		ret = husb311_read_device(client, regs[i], 1, &v);
+		if (ret < 0)
+			len += scnprintf(buf + len, PAGE_SIZE - len,
+				"r%02x=ERR(%d)\n", regs[i], ret);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len,
+				"r%02x=%02x\n", regs[i], v);
+	}
+	ret = 0;
+	for (i = 0; i < 6; i++) {
+		int r = husb311_read_device(client, 0x19 + i, 1, &st[i]);
+		if (r < 0) {
+			ret = r;
+			break;
+		}
+	}
+	if (ret < 0) {
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+			"core=ERR(%d)\n", ret);
+		return len;
+	}
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"core tcpc_ctrl=%02x role_ctrl=%02x fault_ctrl=%02x power_ctrl=%02x cc_status=%02x power_status=%02x\n",
+		st[0], st[1], st[2], st[3], st[4], st[5]);
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"decoded polarity=%d role_drp=%d role_rp=%d role_cc2=%d role_cc1=%d vconn_ctrl=%d toggling=%d drp_result=%d cc2=%d cc1=%d vbus_pres_det=%d vbus_pres=%d vconn_pres=%d sink_vbus=%d\n",
+		st[0] & 1, (st[1] >> 6) & 1, (st[1] >> 4) & 3,
+		(st[1] >> 2) & 3, st[1] & 3, st[3] & 1,
+		(st[4] >> 5) & 1, (st[4] >> 4) & 1,
+		(st[4] >> 2) & 3, st[4] & 3,
+		(st[5] >> 3) & 1, (st[5] >> 2) & 1,
+		(st[5] >> 1) & 1, st[5] & 1);
+	return len;
+}
+static DEVICE_ATTR_RO(p0_tcpc);
+
 static int husb311_i2c_probe(struct i2c_client *client,
 				const struct i2c_device_id *id)
 {
@@ -1440,6 +1503,10 @@ static int husb311_i2c_probe(struct i2c_client *client,
 		husb311_stop_irq(chip);
 		goto err_irq_init;
 	}
+	if (device_create_file(&client->dev, &dev_attr_p0_tcpc))
+		dev_warn(&client->dev, "K166 p0_tcpc create failed\n");
+	else
+		pr_info("K166 p0_tcpc sysfs ready\n");
 	pr_info("%s probe OK!\n", __func__);
 	return 0;
 
@@ -1456,6 +1523,7 @@ static int husb311_i2c_remove(struct i2c_client *client)
 {
 	struct husb311_chip *chip = i2c_get_clientdata(client);
 
+	device_remove_file(&client->dev, &dev_attr_p0_tcpc);
 	if (chip) {
 		husb311_stop_irq(chip);
 
