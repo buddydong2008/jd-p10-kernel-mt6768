@@ -952,7 +952,7 @@ static ssize_t p0_state_show(struct device *dev,
 		chip, r_chip, en, r_en, timer, r_timer, done, r_done,
 		iin, r_iin, ichg, r_ichg, cv, r_cv, ibus, r_ibus);
 }
-static DEVICE_ATTR(p0_ctrl, 0644, NULL, p0_ctrl_store);
+static DEVICE_ATTR(p0_ctrl, 0200, NULL, p0_ctrl_store);
 static DEVICE_ATTR_RO(p0_state);
 #endif
 
