@@ -932,6 +932,8 @@ static ssize_t p0_ctrl_store(struct device *dev, struct device_attribute *attr,
 		ret = sgm_send_ta_current_pattern(sgm->chg, !!val);
 	else if (!strcmp(cmd, "ta20"))
 		ret = sgm_reset_ta(sgm->chg);
+	else if (!strcmp(cmd, "dump"))
+		ret = sgm_dump_registers(sgm->chg);
 	else
 		return -EINVAL;
 	dev_info(&sgm->client->dev, "K158 p0_ctrl %s %lu -> %d\n",
