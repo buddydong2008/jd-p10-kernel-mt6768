@@ -1066,7 +1066,10 @@ static int jd_get_property(struct power_supply *psy,
 			put_device(&primary->dev);
 		return 0;
 	}
-	if (prop == POWER_SUPPLY_PROP_USB_TYPE && psy->desc == &mt->usb_desc) {
+	/* K187: tcpc PD_WAIT_BC12 queries USB_TYPE on the "charger" psy; stock
+	 * mt_charger_get_property handled it, so answer for chg_desc too. */
+	if (prop == POWER_SUPPLY_PROP_USB_TYPE &&
+	    (psy->desc == &mt->usb_desc || psy->desc == &mt->chg_desc)) {
 		switch (state) {
 		case STANDARD_HOST:
 			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
