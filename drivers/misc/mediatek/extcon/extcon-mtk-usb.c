@@ -594,9 +594,12 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 {
 	struct mtk_extcon_info *info =
 		container_of(nb, struct mtk_extcon_info, tcpc_nb);
+	struct tcp_notify *noti = data;
 
 	if (event == TCP_NOTIFY_TYPEC_STATE)
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	else if (event == TCP_NOTIFY_SOURCE_VBUS && noti)
+		mtk_usb_extcon_set_vbus(info, noti->vbus_state.mv != 0);
 	return NOTIFY_OK;
 }
 
@@ -668,6 +671,35 @@ static void jd_p10_detect(struct work_struct *work)
 
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev) {
+		if (tcpm_inquire_typec_attach_state(extcon->tcpc_dev) ==
+		    TYPEC_ATTACHED_SRC) {
+			WRITE_ONCE(jd_cable_present, false);
+			extcon->jd_sample = -1;
+			if (extcon->c_role != DUAL_PROP_DR_HOST) {
+				ret = usb_role_switch_set_role(extcon->role_sw,
+							       USB_ROLE_HOST);
+				if (ret) {
+					dev_warn_ratelimited(extcon->dev,
+						"JD_USB host switch %d\n", ret);
+					goto rearm;
+				}
+				ret = extcon_set_state_sync(extcon->edev,
+							    EXTCON_USB, false);
+				if (!ret)
+					ret = extcon_set_state_sync(extcon->edev,
+								EXTCON_USB_HOST, true);
+				if (ret) {
+					extcon->c_role = UINT_MAX;
+					dev_warn_ratelimited(extcon->dev,
+						"JD_USB host extcon %d\n", ret);
+					goto rearm;
+				}
+				extcon->c_role = DUAL_PROP_DR_HOST;
+				dev_info(extcon->dev,
+					 "JD_USB CC_DATA=source requested=host\n");
+			}
+			goto rearm;
+		}
 		ret = jd_p1_data_port(extcon, &present);
 		/* JD_K136: hybrid mode keeps CHRDET data-role fallback until TCPC
 		 * reports a data-capable sink. */
@@ -701,7 +733,8 @@ static void jd_p10_detect(struct work_struct *work)
 		if (tdev) {
 			extcon->tcpc_nb.notifier_call = jd_p1_event;
 			if (register_tcp_dev_notifier(tdev, &extcon->tcpc_nb,
-						      TCP_NOTIFY_TYPE_USB) == 0) {
+						      TCP_NOTIFY_TYPE_USB |
+						      TCP_NOTIFY_TYPE_VBUS) == 0) {
 				extcon->tcpc_dev = tdev;
 				dev_info(extcon->dev, "JD_USB TCPC late bind ok\n");
 			} else {
@@ -736,6 +769,8 @@ static void jd_p10_detect(struct work_struct *work)
 	if (extcon->c_role == new_dr)
 		goto rearm;
 
+	if (extcon->c_role == DUAL_PROP_DR_HOST)
+		mtk_usb_extcon_set_vbus(extcon, false);
 	role = present ? USB_ROLE_DEVICE : USB_ROLE_NONE;
 	ret = usb_role_switch_set_role(extcon->role_sw, role);
 	if (ret) {
@@ -747,6 +782,12 @@ static void jd_p10_detect(struct work_struct *work)
 		extcon->c_role = UINT_MAX;
 		dev_warn_ratelimited(extcon->dev, "JD_USB extcon %d\n", ret);
 		goto rearm;
+	}
+	if (extcon->c_role == DUAL_PROP_DR_HOST) {
+		ret = extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, false);
+		if (ret)
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB host off %d\n", ret);
 	}
 	extcon->c_role = new_dr;
 	dev_info(extcon->dev, "JD_USB %s=%u requested=%s\n",
@@ -832,7 +873,8 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	if (extcon->tcpc_dev) {
 		extcon->tcpc_nb.notifier_call = jd_p1_event;
 		ret = register_tcp_dev_notifier(extcon->tcpc_dev,
-				&extcon->tcpc_nb, TCP_NOTIFY_TYPE_USB);
+				&extcon->tcpc_nb,
+				TCP_NOTIFY_TYPE_USB | TCP_NOTIFY_TYPE_VBUS);
 		if (ret < 0) {
 			put_device(&extcon->tcpc_dev->dev);
 			extcon->tcpc_dev = NULL;
@@ -935,7 +977,8 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev)
 		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB);
+					    TCP_NOTIFY_TYPE_USB |
+					    TCP_NOTIFY_TYPE_VBUS);
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
@@ -964,7 +1007,8 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev)
 		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB);
+					    TCP_NOTIFY_TYPE_USB |
+					    TCP_NOTIFY_TYPE_VBUS);
 #endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	cancel_delayed_work_sync(&extcon->jd_work);
