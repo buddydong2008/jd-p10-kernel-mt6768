@@ -426,6 +426,7 @@ struct charger_manager {
 	bool charger_thread_polling;
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	bool jd_session;
+	bool jd_charging_notified;
 #endif
 
 	/* kpoc */

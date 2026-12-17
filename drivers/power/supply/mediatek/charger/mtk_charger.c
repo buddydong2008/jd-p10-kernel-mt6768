@@ -1709,12 +1709,30 @@ static int mtk_charger_plug_out(struct charger_manager *info)
 /* A session starts only after classification. Lost classification vetoes
  * the algorithm for this pass but cannot manufacture a cable removal.
  */
+static void jd_p10_try_notify_charging(struct charger_manager *info)
+{
+	int temp;
+
+	if (info->jd_charging_notified)
+		return;
+	temp = battery_get_bat_temperature();
+	if (temp >= 0 && temp <= 60) {
+		info->jd_charging_notified = true;
+		charger_manager_notifier(info,
+					 CHARGER_NOTIFY_START_CHARGING);
+	}
+}
+
 static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
 {
 	if (!cable) {
-		if (info->jd_session)
+		if (info->jd_session) {
+			charger_manager_notifier(info,
+						 CHARGER_NOTIFY_STOP_CHARGING);
 			mtk_charger_plug_out(info);
+		}
 		info->jd_session = false;
+		info->jd_charging_notified = false;
 		info->charger_thread_polling = false;
 		info->chr_type = CHARGER_UNKNOWN;
 		return false;
@@ -1732,6 +1750,7 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
 	} else {
 		info->chr_type = type;
 	}
+	jd_p10_try_notify_charging(info);
 	return true;
 }
 #endif
