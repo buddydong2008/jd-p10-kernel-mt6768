@@ -635,7 +635,7 @@ static int sgm_set_boost_current_limit(struct charger_device *chg, u32 uA)
 static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
-	int ret;
+	int ret, rb;
 
 	(void)sgm_update_bits(sgm, SGM_CTRL, BIT(4), BIT(4));
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(7), BIT(7));
@@ -645,10 +645,17 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 		msleep(2500);
 		return ret;
 	}
+	rb = sgm_read(sgm, SGM_CHG_DET);
+	dev_info(&sgm->client->dev, "K192 PE+ step1 REG0D=%02x\n", rb);
 	if (is_inc)
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(6), BIT(6));
 	else
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(5), BIT(5));
+	if (ret >= 0) {
+		rb = sgm_read(sgm, SGM_CHG_DET);
+		dev_info(&sgm->client->dev,
+			 "K192 PE+ step2 inc=%d REG0D=%02x\n", is_inc, rb);
+	}
 	msleep(2500);
 	return ret;
 }
@@ -657,7 +664,7 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 static int sgm_reset_ta(struct charger_device *chg)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
-	int reg, ret;
+	int reg, ret, rb;
 
 	reg = sgm_read(sgm, SGM_IIN);
 	if (reg < 0) {
@@ -666,8 +673,12 @@ static int sgm_reset_ta(struct charger_device *chg)
 		return reg;
 	}
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0);
+	rb = sgm_read(sgm, SGM_IIN);
+	dev_info(&sgm->client->dev, "K192 TA20 step1 REG00=%02x\n", rb);
 	msleep(300);
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, reg);
+	rb = sgm_read(sgm, SGM_IIN);
+	dev_info(&sgm->client->dev, "K192 TA20 step2 REG00=%02x\n", rb);
 	return ret;
 }
 
