@@ -101,6 +101,7 @@ struct himax_i2c_platform_data {
 	int hx_config_size;
 };
 
+extern bool ic_boot_done;
 extern int himax_bus_read(uint8_t command, uint8_t *data,
 		uint32_t length, uint8_t toRetry);
 extern int himax_bus_write(uint8_t command, uint8_t *data,

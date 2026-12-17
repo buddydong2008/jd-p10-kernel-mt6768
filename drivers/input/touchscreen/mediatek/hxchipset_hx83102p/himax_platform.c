@@ -699,6 +699,8 @@ int himax_common_remove_spi(struct spi_device *spi)
 {
 	int ret = 0;
 
+	WRITE_ONCE(ic_boot_done, false);
+
 	if (g_hx_chip_inited)
 		himax_chip_common_deinit();
 
@@ -737,7 +739,7 @@ int fb_notifier_callback(struct notifier_block *self,
 	    container_of(self, struct himax_ts_data, fb_notif);
 	I(" %s\n", __func__);
 
-	if (ic_boot_done != 1) {
+	if (!READ_ONCE(ic_boot_done)) {
 		E("%s: IC is booting\n", __func__);
 		return -ECANCELED;
 	}

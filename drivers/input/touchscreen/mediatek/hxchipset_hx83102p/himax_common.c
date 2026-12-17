@@ -3275,6 +3275,10 @@ found_hx_chip:
 	if (g_boot_upgrade_flag)
 		himax_int_enable(0);
 #endif
+	/* K202: FW/input/IRQ init completed; allow fb_notifier_callback to
+	 * handle blank/unblank instead of rejecting every FB event.
+	 */
+	WRITE_ONCE(ic_boot_done, true);
 	g_hx_chip_inited = true;
 	return 0;
 
