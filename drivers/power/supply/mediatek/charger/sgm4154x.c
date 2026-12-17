@@ -928,6 +928,10 @@ static ssize_t p0_ctrl_store(struct device *dev, struct device_attribute *attr,
 		ret = sgm_kick_wdt(sgm->chg);
 	else if (!strcmp(cmd, "boost"))
 		ret = sgm_set_boost_current_limit(sgm->chg, val);
+	else if (!strcmp(cmd, "pe"))
+		ret = sgm_send_ta_current_pattern(sgm->chg, !!val);
+	else if (!strcmp(cmd, "ta20"))
+		ret = sgm_reset_ta(sgm->chg);
 	else
 		return -EINVAL;
 	dev_info(&sgm->client->dev, "K158 p0_ctrl %s %lu -> %d\n",
