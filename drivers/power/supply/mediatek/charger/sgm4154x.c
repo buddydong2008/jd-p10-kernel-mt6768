@@ -14,6 +14,10 @@
 #include <mt-plat/v1/charger_class.h>
 #include <mt-plat/v1/charger_type.h>
 
+/* K188: USB PHY BC1.1 switch around SGM DPDM detection (exported by usb20.c) */
+extern void Charger_Detect_Init(void);
+extern void Charger_Detect_Release(void);
+
 /* Built in together with the MT6358 dummy detector on this board. */
 extern int hw_charging_get_charger_type(void);
 
@@ -107,26 +111,20 @@ static bool sgm_sink(u8 status)
 
 static int sgm_source(u8 status)
 {
-	if (!sgm_sink(status))
-		return CHARGER_UNKNOWN;
-
-	/* OEM sgm4154x_enable_chg_type_det jump table:
-	 * 0x20 SDP(1), 0x40 CDP(2), 0x60 DCP(4), 0x80 default(4),
-	 * 0xa0 UNKNOWN string but returns 3, 0xc0 DCP(4).
+	/* K188: match OEM sgm4154x_enable_chg_type_det jump table at
+	 * 0xffffff8009119860 exactly: 0x20 SDP(1), 0x40 CDP(2), 0xa0
+	 * NONSTANDARD(3), 0x60/0x80/0xc0 and default (0x00/0xe0) -> 4.
+	 * OEM does not gate classification on PG/sink.
 	 */
-	switch (status >> 5) {
-	case 1:
+	switch (status & 0xe0) {
+	case 0x20:
 		return STANDARD_HOST;
-	case 2:
+	case 0x40:
 		return CHARGING_HOST;
-	case 3:
-	case 4:
-	case 6:
-		return STANDARD_CHARGER;
-	case 5:
+	case 0xa0:
 		return NONSTANDARD_CHARGER;
 	default:
-		return CHARGER_UNKNOWN;
+		return STANDARD_CHARGER;
 	}
 }
 
@@ -389,37 +387,47 @@ out:
  */
 static int sgm_dpdm_detect(struct sgm4154x *sgm)
 {
-	int i, ret, reg08 = -1;
+	int i, ret, reg08 = -1, reg0e = -1, vbus = -1;
 
+	/* K188: OEM brackets DPDM detection with Charger_Detect_Init/Release
+	 * (sets USB PHY RG_USB20_BC11_SW_EN while SGM4154x runs BC1.2 DPDM).
+	 * Without it REG0E DPDM_STAT bit7 never asserts on JD_P10.
+	 */
+	Charger_Detect_Init();
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0);
 	if (ret)
-		return ret;
+		goto out;
 	for (i = 0; i < 11; i++) {
 		msleep(80);
 		ret = sgm_update_bits(sgm, SGM_DPDM_CTRL, 0x80, 0x80);
 		if (ret)
-			return ret;
+			goto out;
 		msleep(20);
-		ret = sgm_read(sgm, SGM_DPDM_STAT);
-		if (ret < 0)
-			return ret;
-		reg08 = sgm_read(sgm, SGM_STATUS);
-		if (reg08 < 0)
-			return reg08;
-		dev_info(&sgm->client->dev,
-			 "sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg08=%02x\n",
-			 i + 1, !!(ret & 0x80), !!(ret & 0x80), reg08);
-		if (ret & 0x80) {
-			int vbus = sgm_read(sgm, SGM_VBUS);
-
-			if (vbus < 0)
-				return vbus;
-			if (vbus & SGM_VBUS_GD)
-				break;
+		reg0e = sgm_read(sgm, SGM_DPDM_STAT);
+		if (reg0e < 0) {
+			ret = reg0e;
+			goto out;
 		}
+		reg08 = sgm_read(sgm, SGM_STATUS);
+		if (reg08 < 0) {
+			ret = reg08;
+			goto out;
+		}
+		vbus = sgm_read(sgm, SGM_VBUS);
+		if (vbus < 0) {
+			ret = vbus;
+			goto out;
+		}
+		dev_info(&sgm->client->dev,
+			 "K188 sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg0e=%02x reg08=%02x vbus=%02x\n",
+			 i + 1, 1, !!(reg0e & 0x80), reg0e, reg08, vbus);
+		if ((reg0e & 0x80) && (vbus & SGM_VBUS_GD))
+			break;
 	}
 	ret = sgm_source(reg08);
 	WRITE_ONCE(sgm->ext_type, ret);
+out:
+	Charger_Detect_Release();
 	return ret;
 }
 
