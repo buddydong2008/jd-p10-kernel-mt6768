@@ -631,18 +631,25 @@ static int sgm_set_boost_current_limit(struct charger_device *chg, u32 uA)
 	}
 }
 
-/* OEM sgm4154x_en_pe_current_partern @0xffffff8008bef6b4. */
+/* OEM sgm4154x_en_pe_current_partern @0xffffff8008bef6b4.
+ * K197: OEM ignores the first REG01 (SGM_CTRL) write return; we propagate it.
+ * OEM also returns immediately (no 2.5 s delay) when REG0D BIT(7) fails.
+ */
 static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
 	int ret;
 
-	(void)sgm_update_bits(sgm, SGM_CTRL, BIT(4), BIT(4));
+	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(4), BIT(4));
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"PE+ pattern REG01 init failed: %d\n", ret);
+		return ret;
+	}
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(7), BIT(7));
 	if (ret < 0) {
 		dev_err_ratelimited(&sgm->client->dev,
 			"PE+ pattern REG0D init failed: %d\n", ret);
-		msleep(2500);
 		return ret;
 	}
 #ifdef CONFIG_JD_P10_CHG_DIAG
@@ -655,6 +662,10 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(6), BIT(6));
 	else
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(5), BIT(5));
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"PE+ pattern REG0D step2 inc=%d failed: %d\n", is_inc, ret);
+	}
 #ifdef CONFIG_JD_P10_CHG_DIAG
 	if (ret >= 0) {
 		int rb = sgm_read(sgm, SGM_CHG_DET);
@@ -666,7 +677,12 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 	return ret;
 }
 
-/* OEM sgm4154x_set_ta20_reset @0xffffff8008bef758. */
+/* OEM sgm4154x_set_ta20_reset @0xffffff8008bef758.
+ * OEM holds sgm->io_lock only around the REG00 read and calls update_bits
+ * twice; on read failure OEM logs then still clears/rewrites (bug). K197
+ * returns on read failure, checks the clear write, checks the restore write,
+ * and reads REG00 back to verify the saved IIN limit bits were restored.
+ */
 static int sgm_reset_ta(struct charger_device *chg)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
@@ -679,6 +695,11 @@ static int sgm_reset_ta(struct charger_device *chg)
 		return reg;
 	}
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0);
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"TA20 reset clear REG00 failed: %d (saved=%02x)\n", ret, reg);
+		return ret;
+	}
 #ifdef CONFIG_JD_P10_CHG_DIAG
 	{
 		int rb = sgm_read(sgm, SGM_IIN);
@@ -693,7 +714,24 @@ static int sgm_reset_ta(struct charger_device *chg)
 		dev_info(&sgm->client->dev, "K192 TA20 step2 REG00=%02x\n", rb);
 	}
 #endif
-	return ret;
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"TA20 reset restore REG00 failed: %d (saved=%02x)\n", ret, reg);
+		return ret;
+	}
+	ret = sgm_read(sgm, SGM_IIN);
+	if (ret < 0) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"TA20 reset verify read REG00 failed: %d\n", ret);
+		return ret;
+	}
+	if ((ret & 0x1f) != (reg & 0x1f)) {
+		dev_err_ratelimited(&sgm->client->dev,
+			"TA20 reset restore verify failed: REG00=%02x saved=%02x\n",
+			ret, reg);
+		return -EIO;
+	}
+	return 0;
 }
 
 /* OEM sgm4154x_dump_register @0xffffff8008bef99c: read-only 16-reg dump. */
