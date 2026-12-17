@@ -635,7 +635,7 @@ static int sgm_set_boost_current_limit(struct charger_device *chg, u32 uA)
 static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
-	int ret, rb;
+	int ret;
 
 	(void)sgm_update_bits(sgm, SGM_CTRL, BIT(4), BIT(4));
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(7), BIT(7));
@@ -645,17 +645,23 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 		msleep(2500);
 		return ret;
 	}
-	rb = sgm_read(sgm, SGM_CHG_DET);
-	dev_info(&sgm->client->dev, "K192 PE+ step1 REG0D=%02x\n", rb);
+#ifdef CONFIG_JD_P10_CHG_DIAG
+	{
+		int rb = sgm_read(sgm, SGM_CHG_DET);
+		dev_info(&sgm->client->dev, "K192 PE+ step1 REG0D=%02x\n", rb);
+	}
+#endif
 	if (is_inc)
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(6), BIT(6));
 	else
 		ret = sgm_update_bits(sgm, SGM_CHG_DET, BIT(5), BIT(5));
+#ifdef CONFIG_JD_P10_CHG_DIAG
 	if (ret >= 0) {
-		rb = sgm_read(sgm, SGM_CHG_DET);
+		int rb = sgm_read(sgm, SGM_CHG_DET);
 		dev_info(&sgm->client->dev,
 			 "K192 PE+ step2 inc=%d REG0D=%02x\n", is_inc, rb);
 	}
+#endif
 	msleep(2500);
 	return ret;
 }
@@ -664,7 +670,7 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
 static int sgm_reset_ta(struct charger_device *chg)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
-	int reg, ret, rb;
+	int reg, ret;
 
 	reg = sgm_read(sgm, SGM_IIN);
 	if (reg < 0) {
@@ -673,12 +679,20 @@ static int sgm_reset_ta(struct charger_device *chg)
 		return reg;
 	}
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0);
-	rb = sgm_read(sgm, SGM_IIN);
-	dev_info(&sgm->client->dev, "K192 TA20 step1 REG00=%02x\n", rb);
+#ifdef CONFIG_JD_P10_CHG_DIAG
+	{
+		int rb = sgm_read(sgm, SGM_IIN);
+		dev_info(&sgm->client->dev, "K192 TA20 step1 REG00=%02x\n", rb);
+	}
+#endif
 	msleep(300);
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, reg);
-	rb = sgm_read(sgm, SGM_IIN);
-	dev_info(&sgm->client->dev, "K192 TA20 step2 REG00=%02x\n", rb);
+#ifdef CONFIG_JD_P10_CHG_DIAG
+	{
+		int rb = sgm_read(sgm, SGM_IIN);
+		dev_info(&sgm->client->dev, "K192 TA20 step2 REG00=%02x\n", rb);
+	}
+#endif
 	return ret;
 }
 
@@ -910,7 +924,7 @@ static ssize_t p0_ibus_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(p0_ibus);
 
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
+#ifdef CONFIG_JD_P10_CHG_DIAG
 static ssize_t p0_ctrl_store(struct device *dev, struct device_attribute *attr,
 			     const char *buf, size_t count)
 {
@@ -1087,7 +1101,7 @@ static void sgm_remove_snapshot(void *dev)
 #ifdef CONFIG_JD_P10_PORT_OBSERVE
 	device_remove_file(dev, &dev_attr_p0_limits);
 #endif
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
+#ifdef CONFIG_JD_P10_CHG_DIAG
 	device_remove_file(dev, &dev_attr_p0_ctrl);
 	device_remove_file(dev, &dev_attr_p0_state);
 #endif
@@ -1260,7 +1274,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret)
 		return ret;
 
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
+#ifdef CONFIG_JD_P10_CHG_DIAG
 	ret = device_create_file(dev, &dev_attr_p0_ctrl);
 	if (ret)
 		dev_warn(dev, "p0_ctrl unavailable: %d\n", ret);
@@ -1270,8 +1284,9 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 #endif
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K158\n",
-		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
+	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K194 chg_diag=%d\n",
+		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type(),
+		 IS_ENABLED(CONFIG_JD_P10_CHG_DIAG));
 #else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
 		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
