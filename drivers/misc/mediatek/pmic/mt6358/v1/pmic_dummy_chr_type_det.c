@@ -138,14 +138,14 @@ int hw_charging_get_charger_type(void)
 	put_device(&primary->dev);
 
 #endif
-	switch (type) {
-	case STANDARD_HOST:
-	case CHARGING_HOST:
-	case STANDARD_CHARGER:
-		return type;
-	default:
+	/* K215: OEM hw_charging_get_charger_type @0xffffff8008628bf8 returns
+	 * charger_dev_get_ext_chgtyp() unchanged, including NONSTANDARD_CHARGER
+	 * (BC1.2 REG08=0xa0, type 3). Only lookup/transport errors fold to
+	 * CHARGER_UNKNOWN; the old 1/2/4 filter dropped valid NONSTANDARD chargers.
+	 */
+	if (type < 0)
 		return CHARGER_UNKNOWN;
-	}
+	return type;
 #elif !defined(CONFIG_CHARGER_SGM41516D)
 	return STANDARD_HOST;
 #else

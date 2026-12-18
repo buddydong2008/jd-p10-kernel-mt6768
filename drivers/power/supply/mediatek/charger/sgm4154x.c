@@ -136,6 +136,7 @@ static int sgm_usb_type(int type)
 	case CHARGING_HOST:
 		return POWER_SUPPLY_USB_TYPE_CDP;
 	case STANDARD_CHARGER:
+	case NONSTANDARD_CHARGER:
 		return POWER_SUPPLY_USB_TYPE_DCP;
 	default:
 		return POWER_SUPPLY_USB_TYPE_UNKNOWN;

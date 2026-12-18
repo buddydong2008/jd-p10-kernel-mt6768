@@ -998,6 +998,7 @@ static int jd_classify(int cable, int type)
 	case STANDARD_HOST:
 	case CHARGING_HOST:
 	case STANDARD_CHARGER:
+	case NONSTANDARD_CHARGER:
 		return type;
 	default:
 		return CHARGER_UNKNOWN;
@@ -1078,6 +1079,7 @@ static int jd_get_property(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_USB_TYPE_CDP;
 			break;
 		case STANDARD_CHARGER:
+		case NONSTANDARD_CHARGER:
 			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
 			break;
 		default:
@@ -1090,11 +1092,15 @@ static int jd_get_property(struct power_supply *psy,
 	if (state == JD_NO_SAMPLE)
 		return -ENODATA;
 	if (psy->desc == &mt->chg_desc)
-		val->intval = state != JD_UNPLUGGED;
+		val->intval = state == STANDARD_HOST ||
+			      state == CHARGING_HOST ||
+			      state == NONSTANDARD_CHARGER ||
+			      state == STANDARD_CHARGER;
 	else if (state == JD_SOURCE_ERROR || state == CHARGER_UNKNOWN)
 		return -ENODATA;
 	else if (psy->desc == &mt->ac_desc)
-		val->intval = state == STANDARD_CHARGER;
+		val->intval = state == STANDARD_CHARGER ||
+			      state == NONSTANDARD_CHARGER;
 	else
 		val->intval = state == STANDARD_HOST || state == CHARGING_HOST;
 	return 0;

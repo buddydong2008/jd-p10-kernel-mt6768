@@ -1740,8 +1740,12 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
 	}
 
 	info->charger_thread_polling = true;
+	/* K215: OEM mtk_is_charger_on() accepts every non-UNKNOWN enum;
+	 * NONSTANDARD_CHARGER (BC1.2 0xa0) must plug in and enable charging.
+	 */
 	if (cable < 0 || (type != STANDARD_HOST && type != CHARGING_HOST &&
-			  type != STANDARD_CHARGER)) {
+			  type != STANDARD_CHARGER &&
+			  type != NONSTANDARD_CHARGER)) {
 		info->chr_type = CHARGER_UNKNOWN;
 		return false;
 	}
