@@ -76,9 +76,14 @@ static int _uA_to_mA(int uA)
 		return uA / 1000;
 }
 
-static void _disable_all_charging(struct charger_manager *info)
+static int _disable_all_charging(struct charger_manager *info)
 {
-	charger_dev_enable(info->chg1_dev, false);
+	int ret;
+
+	ret = charger_dev_enable(info->chg1_dev, false);
+	if (ret < 0)
+		chr_err("%s: charger_dev_enable(false) failed ret=%d\n",
+			__func__, ret);
 
 	if (mtk_pe20_get_is_enable(info)) {
 		mtk_pe20_set_is_enable(info, false);
@@ -99,6 +104,7 @@ static void _disable_all_charging(struct charger_manager *info)
 
 	if (mtk_pdc_check_charger(info))
 		mtk_pdc_reset(info);
+	return ret;
 }
 
 static void swchg_select_charging_current_limit(struct charger_manager *info)
@@ -412,8 +418,12 @@ done:
 	 * current setting, enable the charger immediately
 	 */
 	if (pdata->input_current_limit > aicr1_min &&
-	    pdata->charging_current_limit > ichg1_min && info->can_charging)
-		charger_dev_enable(info->chg1_dev, true);
+	    pdata->charging_current_limit > ichg1_min && info->can_charging) {
+		ret = charger_dev_enable(info->chg1_dev, true);
+		if (ret < 0)
+			chr_err("%s: charger_dev_enable(true) failed ret=%d\n",
+				__func__, ret);
+	}
 	mutex_unlock(&swchgalg->ichg_aicr_access_mutex);
 }
 
@@ -439,6 +449,7 @@ static void swchg_turn_on_charging(struct charger_manager *info)
 {
 	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
 	bool charging_enable = true;
+	int ret;
 	
 	struct device *dev = NULL;
 	struct device_node *boot_node = NULL;
@@ -489,7 +500,10 @@ static void swchg_turn_on_charging(struct charger_manager *info)
 		}
 	}
 
-	charger_dev_enable(info->chg1_dev, charging_enable);
+	ret = charger_dev_enable(info->chg1_dev, charging_enable);
+	if (ret < 0)
+		chr_err("%s: charger_dev_enable(%d) failed ret=%d\n",
+			__func__, charging_enable, ret);
 }
 
 static int mtk_switch_charging_plug_in(struct charger_manager *info)
@@ -522,6 +536,7 @@ static int mtk_switch_charging_do_charging(struct charger_manager *info,
 						bool en)
 {
 	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
+	int ret = 0;
 
 	chr_err("%s: en:%d %s\n", __func__, en, info->algorithm_name);
 	if (en) {
@@ -532,13 +547,21 @@ static int mtk_switch_charging_do_charging(struct charger_manager *info,
 		mtk_pe40_set_is_enable(info, en);
 	} else {
 		/* disable charging might change state, so call it first */
-		_disable_all_charging(info);
+		ret = _disable_all_charging(info);
+		if (ret < 0) {
+			/* K216: keep CHR_CC so a later enable can recover; the
+			 * caller retains its state and retries on the next poll.
+			 */
+			chr_err("%s: disable failed ret=%d state=%d\n", __func__,
+				ret, swchgalg->state);
+			return ret;
+		}
 		swchgalg->disable_charging = true;
 		swchgalg->state = CHR_ERROR;
 		charger_manager_notifier(info, CHARGER_NOTIFY_ERROR);
 	}
 
-	return 0;
+	return ret;
 }
 
 static int mtk_switch_chr_pe40_init(struct charger_manager *info)
@@ -822,7 +845,6 @@ int mtk_switch_charging_init(struct charger_manager *info)
 
 	return 0;
 }
-
 
 
 

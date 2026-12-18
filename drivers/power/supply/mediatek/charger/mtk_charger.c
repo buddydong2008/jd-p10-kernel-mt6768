@@ -311,7 +311,7 @@ static int _mtk_charger_change_current_setting(struct charger_manager *info)
 static int _mtk_charger_do_charging(struct charger_manager *info, bool en)
 {
 	if (info != NULL && info->do_charging)
-		info->do_charging(info, en);
+		return info->do_charging(info, en);
 	return 0;
 }
 /* charger_manager ops end */
@@ -464,6 +464,7 @@ static int _charger_manager_enable_charging(struct charger_consumer *consumer,
 	int idx, bool en)
 {
 	struct charger_manager *info = consumer->cm;
+	int ret = 0;
 
 	chr_err("%s: dev:%s idx:%d en:%d\n", __func__, dev_name(consumer->dev),
 		idx, en);
@@ -479,11 +480,15 @@ static int _charger_manager_enable_charging(struct charger_consumer *consumer,
 			return -ENOTSUPP;
 
 		if (en == false) {
-			_mtk_charger_do_charging(info, en);
+			ret = _mtk_charger_do_charging(info, en);
+			if (ret < 0)
+				return ret;
 			pdata->disable_charging_count++;
 		} else {
 			if (pdata->disable_charging_count == 1) {
-				_mtk_charger_do_charging(info, en);
+				ret = _mtk_charger_do_charging(info, en);
+				if (ret < 0)
+					return ret;
 				pdata->disable_charging_count = 0;
 			} else if (pdata->disable_charging_count > 1)
 				pdata->disable_charging_count--;
@@ -492,7 +497,7 @@ static int _charger_manager_enable_charging(struct charger_consumer *consumer,
 			dev_name(consumer->dev), idx, en,
 			pdata->disable_charging_count);
 
-		return 0;
+		return ret;
 	}
 	return -EBUSY;
 
@@ -1660,25 +1665,48 @@ void mtk_charger_int_handler(void)
 static int mtk_charger_plug_in(struct charger_manager *info,
 				enum charger_type chr_type)
 {
+	int ret = 0;
+	int tmp;
+
 	info->chr_type = chr_type;
 	info->charger_thread_polling = true;
 
+	/* K216: a fresh session owns its own disable reference count. */
+	info->chg1_data.disable_charging_count = 0;
 	info->can_charging = true;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	info->jd_charger_off_confirmed = false;
+#endif
 	info->enable_dynamic_cv = true;
 	info->safety_timeout = false;
 	info->vbusov_stat = false;
 
 	chr_err("mtk_is_charger_on plug in, type:%d\n", chr_type);
-	if (info->plug_in != NULL)
-		info->plug_in(info);
+	if (info->plug_in != NULL) {
+		tmp = info->plug_in(info);
+		if (tmp < 0) {
+			chr_err("%s: plug_in callback failed ret=%d\n", __func__, tmp);
+			ret = tmp;
+		}
+	}
 
 	memset(&pinfo->sc.data, 0, sizeof(struct scd_cmd_param_t_1));
 	pinfo->sc.disable_in_this_plug = false;
 	wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_PLUG_IN, 0);
-	charger_dev_set_input_current(info->chg1_dev,
+	tmp = charger_dev_set_input_current(info->chg1_dev,
 				info->chg1_data.input_current_limit);
-	charger_dev_plug_in(info->chg1_dev);
-	return 0;
+	if (tmp < 0) {
+		chr_err("%s: set_input_current failed ret=%d\n", __func__, tmp);
+		if (!ret)
+			ret = tmp;
+	}
+	tmp = charger_dev_plug_in(info->chg1_dev);
+	if (tmp < 0 && tmp != -ENOTSUPP && tmp != -EOPNOTSUPP) {
+		chr_err("%s: charger_dev_plug_in failed ret=%d\n", __func__, tmp);
+		if (!ret)
+			ret = tmp;
+	}
+	return ret;
 }
 
 static int mtk_charger_plug_out(struct charger_manager *info)
@@ -1706,6 +1734,37 @@ static int mtk_charger_plug_out(struct charger_manager *info)
 }
 
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+static bool jd_p10_class_valid(int cable, int type)
+{
+	return cable > 0 && (type == STANDARD_HOST || type == CHARGING_HOST ||
+			     type == STANDARD_CHARGER ||
+			     type == NONSTANDARD_CHARGER);
+}
+
+/* K216: apply charging state only after hardware/algorithm accepted it. */
+static void jd_p10_apply_charging(struct charger_manager *info, bool want)
+{
+	int ret;
+
+	if (want) {
+		if (info->can_charging)
+			return;
+	} else if (!info->can_charging && info->jd_charger_off_confirmed) {
+		return;
+	}
+
+	ret = _charger_manager_enable_charging(info->chg1_consumer, 0, want);
+	if (ret < 0) {
+		chr_err("JD_K216: apply charging=%d failed ret=%d can_charging=%d off_confirmed=%d\n",
+			want, ret, info->can_charging, info->jd_charger_off_confirmed);
+		return;
+	}
+	info->can_charging = want;
+	info->jd_charger_off_confirmed = !want;
+	chr_err("JD_K216: charging=%d confirmed off=%d\n",
+		want, info->jd_charger_off_confirmed);
+}
+
 /* A session starts only after classification. Lost classification vetoes
  * the algorithm for this pass but cannot manufacture a cable removal.
  */
@@ -1724,9 +1783,14 @@ static void jd_p10_try_notify_charging(struct charger_manager *info)
 				 CHARGER_NOTIFY_START_CHARGING);
 }
 
-static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
+static bool jd_p10_manage(struct charger_manager *info, int cable, int type,
+			  bool status_ok)
 {
+	int ret;
+
 	if (!cable) {
+		/* K216: stop the hardware before any notifier that may block. */
+		jd_p10_apply_charging(info, false);
 		if (info->jd_session) {
 			charger_manager_notifier(info,
 						 CHARGER_NOTIFY_STOP_CHARGING);
@@ -1743,17 +1807,33 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
 	/* K215: OEM mtk_is_charger_on() accepts every non-UNKNOWN enum;
 	 * NONSTANDARD_CHARGER (BC1.2 0xa0) must plug in and enable charging.
 	 */
-	if (cable < 0 || (type != STANDARD_HOST && type != CHARGING_HOST &&
-			  type != STANDARD_CHARGER &&
-			  type != NONSTANDARD_CHARGER)) {
+	if (!jd_p10_class_valid(cable, type)) {
 		info->chr_type = CHARGER_UNKNOWN;
 		return false;
 	}
 	if (!info->jd_session) {
-		mtk_charger_plug_in(info, type);
+		if (!status_ok) {
+			/* K216: never notify START or plug in before thermal checks. */
+			info->chr_type = type;
+			chr_err("JD_K216: defer plug-in, status veto temp=%d\n",
+				info->battery_temp);
+			return false;
+		}
+		ret = mtk_charger_plug_in(info, type);
+		if (ret < 0) {
+			chr_err("JD_K216: plug_in failed ret=%d, rollback\n", ret);
+			mtk_charger_plug_out(info);
+			info->charger_thread_polling = true;
+			return false;
+		}
 		info->jd_session = true;
 	} else {
 		info->chr_type = type;
+		if (!status_ok) {
+			chr_err("JD_K216: session status veto temp=%d\n",
+				info->battery_temp);
+			return false;
+		}
 	}
 	jd_p10_try_notify_charging(info);
 	return true;
@@ -2035,17 +2115,21 @@ static void mtk_chg_get_tchg(struct charger_manager *info)
 	}
 }
 
-static void charger_check_status(struct charger_manager *info)
+static bool charger_check_status_eval(struct charger_manager *info)
 {
 	bool charging = true;
 	int temperature = 0;
 	struct battery_thermal_protection_data *thermal = NULL;
 
-	if (mt_get_charger_type() == CHARGER_UNKNOWN)
-		return;
-
 	temperature = info->battery_temp;
 	thermal = &info->thermal;
+
+	/* K216: reject invalid NTC/gauge sentinel before any enable decision. */
+	if (temperature < -30 || temperature > 100) {
+		chr_err("Battery temperature invalid %d, veto charging\n", temperature);
+		charging = false;
+		goto stop_charging;
+	}
 
 	if (info->enable_sw_jeita == true) {
 		do_sw_jeita_state_machine(info);
@@ -2123,11 +2207,27 @@ stop_charging:
 		charging, info->cmd_discharging, info->safety_timeout,
 		info->vbusov_stat, info->sc.disable_charger,
 		info->can_charging, charging);
+	return charging;
+}
 
-	if (charging != info->can_charging)
-		_charger_manager_enable_charging(info->chg1_consumer,
-						0, charging);
+static void charger_check_status(struct charger_manager *info)
+{
+	bool charging;
+	int ret;
 
+	if (mt_get_charger_type() == CHARGER_UNKNOWN)
+		return;
+
+	charging = charger_check_status_eval(info);
+	if (charging != info->can_charging) {
+		ret = _charger_manager_enable_charging(info->chg1_consumer,
+						       0, charging);
+		if (ret < 0) {
+			chr_err("%s: enable_charging(%d) failed ret=%d can_charging=%d\n",
+				__func__, charging, ret, info->can_charging);
+			return;
+		}
+	}
 	info->can_charging = charging;
 }
 
@@ -2284,6 +2384,7 @@ static int charger_routine_thread(void *arg)
 	bool is_charger_on = false;
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	int cable, source;
+	bool jd_status_ok = false;
 #endif
 	int bat_current = 0, chg_current = 0;
 	int ret;
@@ -2306,6 +2407,7 @@ static int charger_routine_thread(void *arg)
 		bat_current = battery_get_bat_current();
 		chg_current = pmic_get_charging_current();
 		hvdcp_vbus_check(info);
+		charger_update_data(info);
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 		cable = jd_p10_cable_state();
 		source = cable > 0 ? jd_p10_source_type() : CHARGER_UNKNOWN;
@@ -2330,7 +2432,13 @@ static int charger_routine_thread(void *arg)
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 		if (cable != jd_p10_cable_state())
 			cable = -EAGAIN;
-		is_charger_on = jd_p10_manage(info, cable, source);
+		/* K216: evaluate thermal/status only for a valid classification
+		 * and before plug-in or START notifier may run.
+		 */
+		jd_status_ok = false;
+		if (jd_p10_class_valid(cable, source))
+			jd_status_ok = charger_check_status_eval(info);
+		is_charger_on = jd_p10_manage(info, cable, source, jd_status_ok);
 #ifdef CONFIG_JD_P10_P0_SUPPLIES
 		jd_p10_publish(cable, source, info->charger_thread_polling,
 			       info->jd_session);
@@ -2339,13 +2447,23 @@ static int charger_routine_thread(void *arg)
 		is_charger_on = mtk_is_charger_on(info);
 #endif
 
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+		/* K216: keep polling while a disable retry is pending. */
+		if (info->charger_thread_polling == true ||
+		    info->can_charging || !info->jd_charger_off_confirmed)
+			mtk_charger_start_timer(info);
+#else
 		if (info->charger_thread_polling == true)
 			mtk_charger_start_timer(info);
+#endif
 
-		charger_update_data(info);
 		check_battery_exist(info);
 		check_dynamic_mivr(info);
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+		jd_p10_apply_charging(info, is_charger_on && jd_status_ok);
+#else
 		charger_check_status(info);
+#endif
 		kpoc_power_off_check(info);
 
 		if (is_disable_charger() == false) {
@@ -4376,6 +4494,11 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	init_waitqueue_head(&info->wait_que);
 	info->polling_interval = CHARGING_INTERVAL;
 	info->enable_dynamic_cv = true;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	/* K216: sgm_charge_init() never enables charging; treat hardware reset
+	 * state as confirmed off until the first plug-in clears this flag. */
+	info->jd_charger_off_confirmed = true;
+#endif
 
 	info->chg1_data.thermal_charging_current_limit = -1;
 	info->chg1_data.thermal_input_current_limit = -1;

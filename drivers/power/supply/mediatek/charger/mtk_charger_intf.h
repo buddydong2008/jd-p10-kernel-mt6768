@@ -331,6 +331,9 @@ struct charger_manager {
 	int hvdcp_check_count;
 
 	bool can_charging;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	bool jd_charger_off_confirmed;
+#endif
 	int cable_out_cnt;
 
 	int (*do_algorithm)(struct charger_manager *cm);
