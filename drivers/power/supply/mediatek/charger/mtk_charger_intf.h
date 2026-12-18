@@ -333,6 +333,7 @@ struct charger_manager {
 	bool can_charging;
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	bool jd_charger_off_confirmed;
+	bool jd_own_disable_ref;
 #endif
 	int cable_out_cnt;
 

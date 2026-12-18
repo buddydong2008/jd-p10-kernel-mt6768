@@ -1671,8 +1671,16 @@ static int mtk_charger_plug_in(struct charger_manager *info,
 	info->chr_type = chr_type;
 	info->charger_thread_polling = true;
 
-	/* K216: a fresh session owns its own disable reference count. */
-	info->chg1_data.disable_charging_count = 0;
+	#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	/* K216: release only our own disable reference; leave any external
+	 * consumer's refcount untouched for the caller to release.
+	 */
+	if (info->jd_own_disable_ref) {
+		if (info->chg1_data.disable_charging_count > 0)
+			info->chg1_data.disable_charging_count--;
+		info->jd_own_disable_ref = false;
+	}
+	#endif
 	info->can_charging = true;
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	info->jd_charger_off_confirmed = false;
@@ -1721,6 +1729,10 @@ static int mtk_charger_plug_out(struct charger_manager *info)
 	pdata1->disable_charging_count = 0;
 	pdata1->input_current_limit_by_aicl = -1;
 	pdata2->disable_charging_count = 0;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	/* K216: baseline plug_out clears count; drop our ref marker with it. */
+	info->jd_own_disable_ref = false;
+#endif
 
 	if (info->plug_out != NULL)
 		info->plug_out(info);
@@ -1741,28 +1753,88 @@ static bool jd_p10_class_valid(int cable, int type)
 			     type == NONSTANDARD_CHARGER);
 }
 
+/* K216: never assume a reset state. Read REG01 CHG_EN via charger_dev_is_enabled;
+ * if it is already enabled (warm reboot/rebind), turn it off and verify.
+ * Any read/write/verify failure leaves off_confirmed=false so the first poll
+ * retries the normal disable path and never reports charging as off.
+ */
+static void jd_p10_probe_confirm_off(struct charger_manager *info)
+{
+	int ret = -ENODEV;
+	bool hw_en = true;
+
+	if (info->chg1_dev != NULL) {
+		ret = charger_dev_is_enabled(info->chg1_dev, &hw_en);
+		if (ret == 0 && hw_en) {
+			chr_err("JD_K216: probe REG01 charging enabled, disabling\n");
+			ret = charger_dev_enable(info->chg1_dev, false);
+			if (ret == 0)
+				ret = charger_dev_is_enabled(info->chg1_dev, &hw_en);
+		}
+	}
+	info->jd_charger_off_confirmed = (ret == 0 && !hw_en);
+	info->jd_own_disable_ref = false;
+	chr_err("JD_K216: probe off read_ret=%d hw_charging=%d off_confirmed=%d\n",
+		ret, hw_en, info->jd_charger_off_confirmed);
+}
+
 /* K216: apply charging state only after hardware/algorithm accepted it. */
-static void jd_p10_apply_charging(struct charger_manager *info, bool want)
+static int jd_p10_apply_charging(struct charger_manager *info, bool want)
 {
 	int ret;
 
 	if (want) {
 		if (info->can_charging)
-			return;
-	} else if (!info->can_charging && info->jd_charger_off_confirmed) {
-		return;
+			return 0;
+		/* A disable ref not owned by us blocks hardware enable; do not
+		 * consume another consumer's reference.
+		 */
+		if (!info->jd_own_disable_ref &&
+		    info->chg1_data.disable_charging_count > 0) {
+			chr_err("JD_K216: enable blocked by disable refs cnt=%d\n",
+				info->chg1_data.disable_charging_count);
+			return -EAGAIN;
+		}
+		ret = _charger_manager_enable_charging(info->chg1_consumer, 0, true);
+		if (ret < 0) {
+			chr_err("JD_K216: apply charging=1 failed ret=%d can_charging=%d off_confirmed=%d\n",
+				ret, info->can_charging,
+				info->jd_charger_off_confirmed);
+			return ret;
+		}
+		if (info->jd_own_disable_ref) {
+			info->jd_own_disable_ref = false;
+			if (info->chg1_data.disable_charging_count > 0) {
+				/* Our ref is released, other consumers still block. */
+				info->can_charging = false;
+				info->jd_charger_off_confirmed = true;
+				chr_err("JD_K216: enable deferred, remaining refs cnt=%d\n",
+					info->chg1_data.disable_charging_count);
+				return -EAGAIN;
+			}
+		}
+		info->can_charging = true;
+		info->jd_charger_off_confirmed = false;
+		chr_err("JD_K216: charging=1 confirmed off=0\n");
+		return 0;
 	}
 
-	ret = _charger_manager_enable_charging(info->chg1_consumer, 0, want);
+	if (!info->can_charging && info->jd_charger_off_confirmed)
+		return 0;
+	/* Idempotent: our own disable reference already covers this request. */
+	if (info->jd_own_disable_ref)
+		return 0;
+	ret = _charger_manager_enable_charging(info->chg1_consumer, 0, false);
 	if (ret < 0) {
-		chr_err("JD_K216: apply charging=%d failed ret=%d can_charging=%d off_confirmed=%d\n",
-			want, ret, info->can_charging, info->jd_charger_off_confirmed);
-		return;
+		chr_err("JD_K216: apply charging=0 failed ret=%d can_charging=%d off_confirmed=%d\n",
+			ret, info->can_charging, info->jd_charger_off_confirmed);
+		return ret;
 	}
-	info->can_charging = want;
-	info->jd_charger_off_confirmed = !want;
-	chr_err("JD_K216: charging=%d confirmed off=%d\n",
-		want, info->jd_charger_off_confirmed);
+	info->jd_own_disable_ref = true;
+	info->can_charging = false;
+	info->jd_charger_off_confirmed = true;
+	chr_err("JD_K216: charging=0 confirmed off=1\n");
+	return 0;
 }
 
 /* A session starts only after classification. Lost classification vetoes
@@ -1789,8 +1861,17 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type,
 	int ret;
 
 	if (!cable) {
-		/* K216: stop the hardware before any notifier that may block. */
-		jd_p10_apply_charging(info, false);
+		/* K216: stop hardware first. If disable fails, keep the session,
+		 * keep polling and defer STOP/plug_out until off is confirmed so a
+		 * blocking STOP callback can never run while hardware is still on.
+		 */
+		ret = jd_p10_apply_charging(info, false);
+		if (ret < 0) {
+			info->charger_thread_polling = true;
+			chr_err("JD_K216: unplug disable pending ret=%d session=%d, defer STOP/plug_out\n",
+				ret, info->jd_session);
+			return false;
+		}
 		if (info->jd_session) {
 			charger_manager_notifier(info,
 						 CHARGER_NOTIFY_STOP_CHARGING);
@@ -1817,6 +1898,17 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type,
 			info->chr_type = type;
 			chr_err("JD_K216: defer plug-in, status veto temp=%d\n",
 				info->battery_temp);
+			return false;
+		}
+		/* K216: never start a session while external disable refs remain;
+		 * our own ref (if held) is released by mtk_charger_plug_in().
+		 */
+		if (info->chg1_data.disable_charging_count -
+		    (info->jd_own_disable_ref ? 1 : 0) > 0) {
+			info->chr_type = type;
+			chr_err("JD_K216: defer plug-in, external disable refs cnt=%d own=%d\n",
+				info->chg1_data.disable_charging_count,
+				info->jd_own_disable_ref);
 			return false;
 		}
 		ret = mtk_charger_plug_in(info, type);
@@ -2462,7 +2554,9 @@ static int charger_routine_thread(void *arg)
 		check_battery_exist(info);
 		check_dynamic_mivr(info);
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
-		jd_p10_apply_charging(info, is_charger_on && jd_status_ok);
+		/* K216: cable==0 disable/STOP is handled and confirmed in manage(). */
+		if (cable != 0)
+			jd_p10_apply_charging(info, is_charger_on && jd_status_ok);
 #else
 		charger_check_status(info);
 #endif
@@ -4497,9 +4591,8 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	info->polling_interval = CHARGING_INTERVAL;
 	info->enable_dynamic_cv = true;
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
-	/* K216: sgm_charge_init() never enables charging; treat hardware reset
-	 * state as confirmed off until the first plug-in clears this flag. */
-	info->jd_charger_off_confirmed = true;
+	/* K216: verify hardware off via REG01 readback, not reset assumption. */
+	jd_p10_probe_confirm_off(info);
 #endif
 
 	info->chg1_data.thermal_charging_current_limit = -1;
