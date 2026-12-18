@@ -939,10 +939,20 @@ int himax_input_register(struct himax_ts_data *ts)
 #else
 	set_bit(MT_TOOL_FINGER, ts->input_dev->keybit);
 #if defined(HX_PROTOCOL_B_3PA)
-	input_mt_init_slots(ts->input_dev, ts->nFinger_support,
+	ret = input_mt_init_slots(ts->input_dev, ts->nFinger_support,
 			INPUT_MT_DIRECT);
+	if (ret < 0) {
+		E("%s: input_mt_init_slots failed ret=%d\n", __func__, ret);
+		ret = INPUT_REGISTER_FAIL;
+		goto input_device_fail;
+	}
 #else
-	input_mt_init_slots(ts->input_dev, ts->nFinger_support);
+	ret = input_mt_init_slots(ts->input_dev, ts->nFinger_support);
+	if (ret < 0) {
+		E("%s: input_mt_init_slots failed ret=%d\n", __func__, ret);
+		ret = INPUT_REGISTER_FAIL;
+		goto input_device_fail;
+	}
 #endif
 #endif
 	I("input_set_abs_params: mix_x %d, max_x %d, min_y %d, max_y %d\n",
@@ -3050,8 +3060,10 @@ static void himax_fb_register(struct work_struct *work)
 	if (hx_msm_drm_register_client != NULL) {
 		ts->fb_notif.notifier_call = drm_notifier_callback;
 		ret = hx_msm_drm_register_client(&ts->fb_notif);
-	}	else
+	} else {
+		ret = -ENODEV;
 		E("hx_msm_drm_register_client is NULL\n");
+	}
 #else
 	ts->fb_notif.notifier_call = drm_notifier_callback;
 	ret = msm_drm_register_client(&ts->fb_notif);
@@ -3059,6 +3071,33 @@ static void himax_fb_register(struct work_struct *work)
 #endif
 	if (ret)
 		E("Unable to register fb_notifier: %d\n", ret);
+	else
+		ts->fb_notifier_registered = true;
+}
+
+/* K212: unregister only a notifier that was actually registered. */
+static void himax_fb_unregister(struct himax_ts_data *ts)
+{
+	if (!ts->fb_notifier_registered)
+		return;
+#if defined(HX_CONFIG_FB)
+	if (fb_unregister_client(&ts->fb_notif))
+		E("Error occurred while unregistering fb_notifier.\n");
+#elif defined(HX_CONFIG_DRM)
+#if defined(__HIMAX_MOD__)
+	hx_msm_drm_unregister_client =
+		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
+	if (hx_msm_drm_unregister_client != NULL) {
+		if (hx_msm_drm_unregister_client(&ts->fb_notif))
+			E("Error occurred while unregistering drm_notifier.\n");
+	} else
+		E("hx_msm_drm_unregister_client is NULL\n");
+#else
+	if (msm_drm_unregister_client(&ts->fb_notif))
+		E("Error occurred while unregistering drm_notifier.\n");
+#endif
+#endif
+	ts->fb_notifier_registered = false;
 }
 #endif
 
@@ -3377,8 +3416,12 @@ err_creat_proc_file_failed:
 	wakeup_source_trash(&ts->ts_SMWP_wake_lock);
 #endif
 #if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	/* K212: stop the delayed registration work before unregistering, so a
+	 * notifier that already ran is detached on the failed-probe path too.
+	 */
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
+	himax_fb_unregister(ts);
 err_get_intr_bit_failed:
 #endif
 err_input_register_device_failed:
@@ -3453,26 +3496,10 @@ void himax_chip_common_deinit(void)
 	cancel_delayed_work_sync(&ts->work_boot_upgrade);
 	destroy_workqueue(ts->himax_boot_upgrade_wq);
 #endif
-#if defined(HX_CONFIG_FB)
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
-	if (fb_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering fb_notifier.\n");
-#elif defined(HX_CONFIG_DRM)
-	cancel_delayed_work_sync(&ts->work_att);
-	destroy_workqueue(ts->himax_att_wq);
-#if defined(__HIMAX_MOD__)
-	hx_msm_drm_unregister_client =
-		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
-	if (hx_msm_drm_unregister_client != NULL) {
-		if (hx_msm_drm_unregister_client(&ts->fb_notif))
-			E("Error occurred while unregistering drm_notifier.\n");
-	} else
-		E("hx_msm_drm_unregister_client is NULL\n");
-#else
-	if (msm_drm_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering drm_notifier.\n");
-#endif
+	himax_fb_unregister(ts);
 #endif
 
 	himax_ts_unregister_interrupt();

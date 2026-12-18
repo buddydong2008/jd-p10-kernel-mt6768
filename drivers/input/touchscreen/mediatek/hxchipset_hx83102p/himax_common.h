@@ -476,6 +476,7 @@ struct himax_ts_data {
 
 #if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
 	struct notifier_block fb_notif;
+	bool fb_notifier_registered;
 	struct workqueue_struct *himax_att_wq;
 	struct delayed_work work_att;
 #endif
