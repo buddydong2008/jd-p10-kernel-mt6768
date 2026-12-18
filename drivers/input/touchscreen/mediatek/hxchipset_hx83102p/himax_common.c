@@ -3439,24 +3439,19 @@ void himax_chip_common_deinit(void)
 {
 	struct himax_ts_data *ts = private_ts;
 
-	/* K209 teardown order: gate notifier, quiesce the deferred boot worker,
-	 * quiesce resume work, cancel delayed notifier registration and
-	 * unregister FB/DRM synchronously, then free the IRQ and finally
-	 * release report/input/power resources. Clearing the flags is not a
-	 * barrier by itself: each producer is synchronously cancelled before
-	 * its dependencies are removed, and ic_boot_done is sealed false after
-	 * the boot worker has exited.
+	/* K209/K211 teardown order: gate callbacks, stop and drain every
+	 * producer (boot worker, delayed FB registration, FB/DRM notifier,
+	 * touch IRQ), then cancel/destroy the workqueues those producers can
+	 * queue onto, and only then release report/input/power resources.
+	 * FB/DRM unregister calls synchronously wait for
+	 * in-flight callbacks, so they must run BEFORE ts_int_workqueue is
+	 * destroyed: the unblank callback queues ts->ts_int_work there.
 	 */
 	WRITE_ONCE(ic_boot_done, false);
 	WRITE_ONCE(g_hx_chip_inited, false);
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 	cancel_delayed_work_sync(&ts->work_boot_upgrade);
 	destroy_workqueue(ts->himax_boot_upgrade_wq);
-#endif
-	WRITE_ONCE(ic_boot_done, false);
-#if defined(HX_CONTAINER_SPEED_UP)
-	cancel_delayed_work_sync(&ts->ts_int_work);
-	destroy_workqueue(ts->ts_int_workqueue);
 #endif
 #if defined(HX_CONFIG_FB)
 	cancel_delayed_work_sync(&ts->work_att);
@@ -3481,6 +3476,14 @@ void himax_chip_common_deinit(void)
 #endif
 
 	himax_ts_unregister_interrupt();
+#if defined(HX_CONTAINER_SPEED_UP)
+	/* K211: notifier unregistered and IRQ freed above, so no producer can
+	 * queue ts_int_work anymore; now drain and destroy the resume queue.
+	 */
+	cancel_delayed_work_sync(&ts->ts_int_work);
+	destroy_workqueue(ts->ts_int_workqueue);
+#endif
+	WRITE_ONCE(ic_boot_done, false);
 
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_INSPECT)
 	himax_inspect_data_clear();
