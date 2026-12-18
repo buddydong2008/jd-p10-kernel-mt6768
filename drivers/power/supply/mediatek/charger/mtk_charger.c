@@ -2210,6 +2210,7 @@ stop_charging:
 	return charging;
 }
 
+#if !defined(CONFIG_JD_P10_USB_CHRDET) || !defined(CONFIG_CHARGER_SGM415XX)
 static void charger_check_status(struct charger_manager *info)
 {
 	bool charging;
@@ -2230,6 +2231,7 @@ static void charger_check_status(struct charger_manager *info)
 	}
 	info->can_charging = charging;
 }
+#endif
 
 static void kpoc_power_off_check(struct charger_manager *info)
 {
