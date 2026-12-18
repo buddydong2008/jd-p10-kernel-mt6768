@@ -8,6 +8,7 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -266,7 +267,10 @@ static int mtk_usb_extcon_psy_init(struct mtk_extcon_info *extcon)
 #include <mt-plat/v1/charger_class.h>
 static struct charger_device *primary_charger;
 
-static int mtk_usb_extcon_set_vbus_v1(bool is_on) {
+static int mtk_usb_extcon_set_vbus_v1(bool is_on)
+{
+	int ret, ret2;
+
 	if (!primary_charger) {
 		primary_charger = get_charger_by_name("primary_chg");
 		if (!primary_charger) {
@@ -274,87 +278,108 @@ static int mtk_usb_extcon_set_vbus_v1(bool is_on) {
 			return -ENODEV;
 		}
 	}
-#if defined(CONFIG_MTK_GAUGE_VERSION) && (CONFIG_MTK_GAUGE_VERSION == 30)
 	pr_info("%s: is_on=%d\n", __func__, is_on);
 	if (is_on) {
-		charger_dev_enable_otg(primary_charger, true);
-		charger_dev_set_boost_current_limit(primary_charger,
-			1500000);
-		#if 0
-		{// # workaround
-			charger_dev_kick_wdt(primary_charger);
-			enable_boost_polling(true);
-		}
-		#endif
-	} else {
-		charger_dev_enable_otg(primary_charger, false);
-		#if 0
-			//# workaround
-			enable_boost_polling(false);
-		#endif
-	}
-#else
-	if (is_on) {
-		charger_dev_enable_otg(primary_charger, true);
-		charger_dev_set_boost_current_limit(primary_charger,
-			1500000);
-	} else {
-		charger_dev_enable_otg(primary_charger, false);
-	}
-#endif
-		return 0;
-}
-#endif //ADAPT_CHARGER_V1
-
-static int mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
-							bool is_on)
-{
-	int ret;
-#if defined ADAPT_CHARGER_V1
-	ret = mtk_usb_extcon_set_vbus_v1(is_on);
-#else
-	struct regulator *vbus = extcon->vbus;
-	struct device *dev = extcon->dev;
-
-	/* vbus is optional */
-	if (!vbus || extcon->vbus_on == is_on)
-		return 0;
-
-	dev_info(dev, "vbus turn %s\n", is_on ? "on" : "off");
-
-	if (is_on) {
-		if (extcon->vbus_vol) {
-			ret = regulator_set_voltage(vbus,
-					extcon->vbus_vol, extcon->vbus_vol);
-			if (ret) {
-				dev_err(dev, "vbus regulator set voltage failed\n");
-				return ret;
-			}
-		}
-
-		if (extcon->vbus_cur) {
-			ret = regulator_set_current_limit(vbus,
-					extcon->vbus_cur, extcon->vbus_cur);
-			if (ret) {
-				dev_err(dev, "vbus regulator set current failed\n");
-				return ret;
-			}
-		}
-
-		ret = regulator_enable(vbus);
+		ret = charger_dev_enable_otg(primary_charger, true);
 		if (ret) {
-			dev_err(dev, "vbus regulator enable failed\n");
+			pr_err("%s: enable_otg(on) failed: %d\n", __func__, ret);
+			return ret;
+		}
+		ret = charger_dev_set_boost_current_limit(primary_charger,
+							1500000);
+		if (ret) {
+			pr_err("%s: boost 1.5A failed: %d; rolling back OTG\n",
+			       __func__, ret);
+			ret2 = charger_dev_enable_otg(primary_charger, false);
+			if (ret2)
+				pr_err("%s: OTG rollback failed: %d\n",
+				       __func__, ret2);
 			return ret;
 		}
 	} else {
-		regulator_disable(vbus);
+		ret = charger_dev_enable_otg(primary_charger, false);
+		if (ret) {
+			pr_err("%s: enable_otg(off) failed: %d\n", __func__, ret);
+			return ret;
+		}
 	}
-
-	extcon->vbus_on = is_on;
-
-	ret = 0;
+	return 0;
+}
 #endif //ADAPT_CHARGER_V1
-	return ret;
+
+/*
+ * K209: VBUS has three states. A confirmed ON/OFF lets repeated polls skip
+ * the hardware call, while UNKNOWN (boot, or any failed transition) always
+ * drives the hardware. A failed call can never leave a stale ON/OFF cache:
+ * the state becomes UNKNOWN so the next attempt re-asserts the rail.
+ */
+static int mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
+							bool is_on)
+{
+	int ret, want = is_on ? JD_VBUS_ON : JD_VBUS_OFF;
+
+	if (extcon->vbus_state == want)
+		return 0;
+#if defined ADAPT_CHARGER_V1
+	ret = mtk_usb_extcon_set_vbus_v1(is_on);
+	if (ret) {
+		extcon->vbus_state = JD_VBUS_UNKNOWN;
+		dev_err(extcon->dev, "JD_USB vbus turn %s failed: %d\n",
+			is_on ? "on" : "off", ret);
+		return ret;
+	}
+#else
+	{
+		struct regulator *vbus = extcon->vbus;
+		struct device *dev = extcon->dev;
+
+		if (!vbus) {
+			extcon->vbus_state = JD_VBUS_UNKNOWN;
+			dev_err(dev, "JD_USB vbus regulator missing\n");
+			return -ENODEV;
+		}
+
+		dev_info(dev, "vbus turn %s\n", is_on ? "on" : "off");
+
+		if (is_on) {
+			if (extcon->vbus_vol) {
+				ret = regulator_set_voltage(vbus,
+						extcon->vbus_vol, extcon->vbus_vol);
+				if (ret) {
+					extcon->vbus_state = JD_VBUS_UNKNOWN;
+					dev_err(dev, "vbus regulator set voltage failed\n");
+					return ret;
+				}
+			}
+
+			if (extcon->vbus_cur) {
+				ret = regulator_set_current_limit(vbus,
+						extcon->vbus_cur, extcon->vbus_cur);
+				if (ret) {
+					extcon->vbus_state = JD_VBUS_UNKNOWN;
+					dev_err(dev, "vbus regulator set current failed\n");
+					return ret;
+				}
+			}
+
+			ret = regulator_enable(vbus);
+			if (ret) {
+				extcon->vbus_state = JD_VBUS_UNKNOWN;
+				dev_err(dev, "vbus regulator enable failed\n");
+				return ret;
+			}
+		} else {
+			ret = regulator_disable(vbus);
+			if (ret) {
+				extcon->vbus_state = JD_VBUS_UNKNOWN;
+				dev_err(dev, "vbus regulator disable failed: %d\n", ret);
+				return ret;
+			}
+		}
+	}
+#endif //ADAPT_CHARGER_V1
+	extcon->vbus_state = want;
+	return 0;
 }
 
 #ifdef CONFIG_TCPC_CLASS
@@ -589,14 +614,75 @@ EXPORT_SYMBOL_GPL(mt_usb_disconnect_v1);
 #endif
 
 #ifdef CONFIG_TCPC_HUSB311
-/* Sink bench only. The notifier wakes work, never switches roles inline. */
+/* TCPC notifier only updates arbitration inputs and wakes work. */
 static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	struct mtk_extcon_info *info =
 		container_of(nb, struct mtk_extcon_info, tcpc_nb);
+	struct tcp_notify *noti = data;
 
-	if (event == TCP_NOTIFY_TYPEC_STATE)
+	if (!noti)
+		return NOTIFY_OK;
+	if (event == TCP_NOTIFY_TYPEC_STATE) {
+		WRITE_ONCE(info->jd_vbus_fail, false);
+		info->jd_vbus_backoff_ms = 0;
+		info->jd_vbus_retry_jiffies = 0;
+		if (noti->typec_state.old_state == TYPEC_UNATTACHED ||
+		    noti->typec_state.new_state == TYPEC_UNATTACHED) {
+			WRITE_ONCE(info->jd_dr_override, -1);
+			WRITE_ONCE(info->jd_source_vbus_req, JD_VBUS_REQ_UNKNOWN);
+		}
+		if (noti->typec_state.new_state == TYPEC_UNATTACHED)
+			WRITE_ONCE(info->jd_power_role, JD_PR_UNKNOWN);
+		else if (noti->typec_state.new_state == TYPEC_ATTACHED_SNK)
+			WRITE_ONCE(info->jd_power_role, JD_PR_SNK);
+		else if (noti->typec_state.new_state == TYPEC_ATTACHED_SRC)
+			WRITE_ONCE(info->jd_power_role,
+				   noti->typec_state.old_state == TYPEC_UNATTACHED ?
+				   JD_PR_SRC :
+				   (READ_ONCE(info->jd_power_role) == JD_PR_UNKNOWN ?
+				    JD_PR_SRC : READ_ONCE(info->jd_power_role)));
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	} else if (event == TCP_NOTIFY_DR_SWAP) {
+		if (noti->swap_state.new_role == PD_ROLE_DFP)
+			WRITE_ONCE(info->jd_dr_override, DUAL_PROP_DR_HOST);
+		else if (noti->swap_state.new_role == PD_ROLE_UFP)
+			WRITE_ONCE(info->jd_dr_override, DUAL_PROP_DR_DEVICE);
+		WRITE_ONCE(info->jd_vbus_fail, false);
+		info->jd_vbus_backoff_ms = 0;
+		info->jd_vbus_retry_jiffies = 0;
+		dev_info(info->dev, "JD_USB DR_SWAP new_role=%d override=%d\n",
+			 noti->swap_state.new_role,
+			 READ_ONCE(info->jd_dr_override));
+		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	} else if (event == TCP_NOTIFY_PR_SWAP) {
+		if (noti->swap_state.new_role == PD_ROLE_SOURCE)
+			WRITE_ONCE(info->jd_power_role, JD_PR_SRC);
+		else if (noti->swap_state.new_role == PD_ROLE_SINK)
+			WRITE_ONCE(info->jd_power_role, JD_PR_SNK);
+		WRITE_ONCE(info->jd_source_vbus_req, JD_VBUS_REQ_UNKNOWN);
+		WRITE_ONCE(info->jd_vbus_fail, false);
+		info->jd_vbus_backoff_ms = 0;
+		info->jd_vbus_retry_jiffies = 0;
+		dev_info(info->dev, "JD_USB PR_SWAP new_role=%d power_role=%d\n",
+			 noti->swap_state.new_role,
+			 READ_ONCE(info->jd_power_role));
+		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	} else if (event == TCP_NOTIFY_SOURCE_VBUS) {
+		/* K209: SOURCE_VBUS is a supply request only. mv==0 must not
+		 * infer SNK; only TYPEC_STATE/PR_SWAP set jd_power_role.
+		 */
+		WRITE_ONCE(info->jd_source_vbus_req,
+			   noti->vbus_state.mv ? JD_VBUS_REQ_ON :
+			   JD_VBUS_REQ_OFF);
+		WRITE_ONCE(info->jd_vbus_fail, false);
+		info->jd_vbus_backoff_ms = 0;
+		info->jd_vbus_retry_jiffies = 0;
+		dev_info(info->dev, "JD_USB source vbus req=%dmv power_role=%d\n",
+			 noti->vbus_state.mv,
+			 READ_ONCE(info->jd_power_role));
+		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
+	}
 	return NOTIFY_OK;
 }
 
@@ -657,43 +743,297 @@ static void jd_p10_set_sample(int state)
 }
 #endif
 
+static irqreturn_t jd_p10_id_irq(int irq, void *dev_id)
+{
+	struct mtk_extcon_info *extcon = dev_id;
+
+	if (READ_ONCE(extcon->jd_shutting_down))
+		return IRQ_HANDLED;
+	extcon->jd_vbus_fail = false;
+	extcon->jd_vbus_backoff_ms = 0;
+	extcon->jd_vbus_retry_jiffies = 0;
+	mod_delayed_work(system_freezable_wq, &extcon->jd_work, 0);
+	return IRQ_HANDLED;
+}
+
+/* Clear old data-role indication and put the role switch in NONE. */
+static int jd_role_enter_none(struct mtk_extcon_info *extcon)
+{
+	int ret = 0, r;
+
+	if (extcon->c_role == DUAL_PROP_DR_HOST || extcon->c_role == UINT_MAX) {
+		r = extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, false);
+		if (r && !ret)
+			ret = r;
+	}
+	if (extcon->c_role == DUAL_PROP_DR_DEVICE || extcon->c_role == UINT_MAX) {
+		r = extcon_set_state_sync(extcon->edev, EXTCON_USB, false);
+		if (r && !ret)
+			ret = r;
+	}
+	r = usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
+	if (r && !ret)
+		ret = r;
+	if (ret) {
+		extcon->c_role = UINT_MAX;
+		extcon->jd_role_unknown = true;
+	} else {
+		extcon->c_role = DUAL_PROP_DR_NONE;
+		extcon->jd_role_unknown = false;
+	}
+	return ret;
+}
+
+/* Publish extcon state only after role switch and VBUS have succeeded. */
+static int jd_role_commit_state(struct mtk_extcon_info *extcon,
+				unsigned int new_dr)
+{
+	int ret;
+
+	if (new_dr == DUAL_PROP_DR_NONE) {
+		extcon->c_role = DUAL_PROP_DR_NONE;
+		extcon->jd_role_unknown = false;
+		return 0;
+	}
+	if (new_dr == DUAL_PROP_DR_HOST) {
+		ret = extcon_set_state_sync(extcon->edev, EXTCON_USB, false);
+		if (!ret)
+			ret = extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, true);
+	} else if (new_dr == DUAL_PROP_DR_DEVICE) {
+		ret = extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, false);
+		if (!ret)
+			ret = extcon_set_state_sync(extcon->edev, EXTCON_USB, true);
+	} else {
+		return -EINVAL;
+	}
+	if (ret) {
+		extcon_set_state_sync(extcon->edev, EXTCON_USB, false);
+		extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, false);
+		extcon->c_role = UINT_MAX;
+		extcon->jd_role_unknown = true;
+		return ret;
+	}
+	extcon->c_role = new_dr;
+	extcon->jd_role_unknown = false;
+	return 0;
+}
+
+/* K209 VBUS failure latch/backoff (shared by ON, OFF and rollback). */
+static void jd_vbus_latch_fail(struct mtk_extcon_info *extcon)
+{
+	WRITE_ONCE(extcon->jd_vbus_fail, true);
+	if (!extcon->jd_vbus_backoff_ms)
+		extcon->jd_vbus_backoff_ms = 250;
+	else if (extcon->jd_vbus_backoff_ms < 5000)
+		extcon->jd_vbus_backoff_ms =
+			min(extcon->jd_vbus_backoff_ms * 2, 5000u);
+	extcon->jd_vbus_retry_jiffies = jiffies +
+		msecs_to_jiffies(extcon->jd_vbus_backoff_ms);
+}
+
+static void jd_vbus_clear_fail(struct mtk_extcon_info *extcon)
+{
+	WRITE_ONCE(extcon->jd_vbus_fail, false);
+	extcon->jd_vbus_backoff_ms = 0;
+	extcon->jd_vbus_retry_jiffies = 0;
+}
+
+/* Independent stop path: drives hardware OFF whenever the state is not a
+ * confirmed OFF (including UNKNOWN after any failed call). It is never gated
+ * on a data-role diff or on the old desired-value cache.
+ */
+static int jd_vbus_stop(struct mtk_extcon_info *extcon)
+{
+	int ret = mtk_usb_extcon_set_vbus(extcon, false);
+
+	if (ret) {
+		jd_vbus_latch_fail(extcon);
+		dev_warn_ratelimited(extcon->dev,
+			"JD_USB vbus stop failed %d\n", ret);
+	}
+	return ret;
+}
+
+/* Fail-closed: always drop hardware role indication to NONE and stop VBUS. */
+static void jd_p10_fail_safe(struct mtk_extcon_info *extcon, const char *why)
+{
+	int r = jd_role_enter_none(extcon);
+
+	if (r)
+		dev_warn_ratelimited(extcon->dev,
+			"JD_USB fail_safe(%s) role none %d\n", why, r);
+	r = jd_vbus_stop(extcon);
+	if (r)
+		dev_warn_ratelimited(extcon->dev,
+			"JD_USB fail_safe(%s) vbus off %d backoff=%ums\n",
+			why, r, extcon->jd_vbus_backoff_ms);
+}
+
 static void jd_p10_detect(struct work_struct *work)
 {
 	struct mtk_extcon_info *extcon =
 		container_of(to_delayed_work(work), struct mtk_extcon_info,
 			     jd_work);
-	unsigned int present = 0, delay_ms = 250, new_dr;
+	unsigned int present = 0, delay_ms = 250, new_dr = DUAL_PROP_DR_NONE;
+	bool want_vbus = false;
+	bool role_changed, vbus_was_on;
 	enum usb_role role;
-	int ret;
+	int ret = 0;
+
+	if (READ_ONCE(extcon->jd_shutting_down))
+		return;
 
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev) {
-		ret = jd_p1_data_port(extcon, &present);
-		/* JD_K136: hybrid mode keeps CHRDET data-role fallback until TCPC
-		 * reports a data-capable sink. */
-		if ((ret || !present) && IS_ENABLED(CONFIG_JD_P10_USB_CHRDET)) {
-			unsigned int chrdet = 0;
-			int cret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &chrdet,
-					PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
-			if (!cret) {
-				present = chrdet;
-				ret = 0;
-			} else {
-				ret = cret;
-			}
+		int attach = tcpm_inquire_typec_attach_state(extcon->tcpc_dev);
+		int dr_override = READ_ONCE(extcon->jd_dr_override);
+		int pr = READ_ONCE(extcon->jd_power_role);
+		int req = READ_ONCE(extcon->jd_source_vbus_req);
+		int id_rc = 1;
+		bool id_host = false, pr_src = false;
+		bool want_host = false, want_ufp_src = false;
+		bool host_denied = false;
+
+		if (extcon->id_gpiod)
+			id_rc = gpiod_get_value_cansleep(extcon->id_gpiod);
+		if (id_rc < 0) {
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB id read error %d\n", id_rc);
+		} else {
+			id_host = (id_rc == 0);
 		}
-	} else {
+
+		/* K209 power-role matrix. SNK attached never sources VBUS;
+		 * SRC attached defaults to SRC unless PR_SWAP moved us to SNK;
+		 * unattached uses legacy grounded-ID OTG; SOURCE_VBUS only
+		 * updates req and never changes the power role.
+		 */
+		if (attach == TYPEC_ATTACHED_SNK) {
+			pr_src = false;
+		} else if (attach == TYPEC_ATTACHED_SRC) {
+			pr_src = (pr != JD_PR_SNK);
+		} else if (attach == TYPEC_UNATTACHED) {
+			pr_src = id_host;
+		} else {
+			pr_src = (pr == JD_PR_SRC) ||
+				 (id_host && pr != JD_PR_SNK);
+		}
+
+		/* K209 data-role matrix. SNK attached forbids HOST (ID/DFP
+		 * override ignored); SRC attached defaults HOST and DR_SWAP to
+		 * UFP gives DEVICE+SRC with VBUS preserved; UNATTACHED uses
+		 * grounded ID for OTG HOST+SRC; HOST requires pr_src.
+		 */
+		if (attach == TYPEC_ATTACHED_SNK) {
+			if (id_host)
+				dev_info_ratelimited(extcon->dev,
+					"JD_USB id conflict while sink attached: host ignored\n");
+			if (dr_override == DUAL_PROP_DR_HOST)
+				dev_info_ratelimited(extcon->dev,
+					"JD_USB DFP override ignored while sink attached\n");
+			want_host = false;
+		} else if (attach == TYPEC_ATTACHED_SRC) {
+			if (dr_override == DUAL_PROP_DR_DEVICE)
+				want_ufp_src = true;
+			else
+				want_host = true;
+		} else if (attach == TYPEC_UNATTACHED) {
+			want_host = id_host;
+		} else if (dr_override == DUAL_PROP_DR_HOST) {
+			want_host = true;
+		} else if (dr_override == DUAL_PROP_DR_DEVICE) {
+			want_host = false;
+		} else {
+			want_host = id_host;
+		}
+
+		if (want_host && !pr_src) {
+			host_denied = true;
+			dev_info_ratelimited(extcon->dev,
+				"JD_USB HOST denied without SRC (attach=%d pr=%d override=%d)\n",
+				attach, pr, dr_override);
+			want_host = false;
+		}
+		if (want_ufp_src && !pr_src)
+			want_ufp_src = false;
+
+		if (want_host) {
+			WRITE_ONCE(jd_cable_present, false);
+			extcon->jd_sample = -1;
+			new_dr = DUAL_PROP_DR_HOST;
+			want_vbus = (req != JD_VBUS_REQ_OFF);
+		} else if (want_ufp_src) {
+			/* SRC+UFP (DR_SWAP): DEVICE data role, VBUS stays PR_SRC. */
+			WRITE_ONCE(jd_cable_present, false);
+			extcon->jd_sample = -1;
+			new_dr = DUAL_PROP_DR_DEVICE;
+			want_vbus = (req != JD_VBUS_REQ_OFF);
+		} else {
+			/* Sink/device/none path always forbids VBUS. Run the
+			 * independent stop path before waiting for a stable sample.
+			 */
+			want_vbus = false;
+			if (extcon->c_role == DUAL_PROP_DR_HOST ||
+			    extcon->vbus_state != JD_VBUS_OFF)
+				jd_p10_fail_safe(extcon, "matrix-off");
+			ret = jd_p1_data_port(extcon, &present);
+			/* Hybrid mode: CHRDET fallback until TCPC reports a
+			 * data-capable sink. */
+			if (ret || !present) {
 #if defined(CONFIG_JD_P10_USB_CHRDET)
-		ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
-					  PMIC_RGS_CHRDET_MASK,
-					  PMIC_RGS_CHRDET_SHIFT);
-#else
-		ret = -ENODEV;
+				unsigned int chrdet = 0;
+				int cret = pmic_read_interface(
+					PMIC_RGS_CHRDET_ADDR, &chrdet,
+					PMIC_RGS_CHRDET_MASK,
+					PMIC_RGS_CHRDET_SHIFT);
+				if (!cret) {
+					present = chrdet;
+					ret = 0;
+				} else {
+					ret = cret;
+				}
 #endif
+			}
+			if (ret) {
+				extcon->jd_sample = -1;
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+				jd_p10_set_sample(-EIO);
+#endif
+				if (ret != -EAGAIN)
+					dev_warn_ratelimited(extcon->dev,
+						"JD_USB sample %d\n", ret);
+				jd_p10_fail_safe(extcon, "sample");
+				if (extcon->jd_vbus_fail)
+					delay_ms = extcon->jd_vbus_backoff_ms;
+				goto rearm;
+			}
+			if (extcon->jd_sample != (int)present) {
+				extcon->jd_sample = present;
+				delay_ms = 40;
+				goto rearm;
+			}
+#ifdef CONFIG_JD_P10_USB_CHRDET
+			WRITE_ONCE(jd_cable_present, !!present);
+#ifdef CONFIG_CHARGER_SGM415XX
+			jd_p10_set_sample(!!present);
+#endif
+#endif
+			new_dr = present ? DUAL_PROP_DR_DEVICE : DUAL_PROP_DR_NONE;
+		}
+		if (host_denied || want_ufp_src || want_host)
+			dev_info_ratelimited(extcon->dev,
+				"JD_USB matrix attach=%d pr=%d req=%d override=%d id_host=%d host=%d ufp_src=%d new_dr=%u\n",
+				attach, pr, req, dr_override, id_host,
+				want_host, want_ufp_src, new_dr);
+		goto apply;
 	}
-#else
+#endif
+
+#if defined(CONFIG_JD_P10_USB_CHRDET)
 	ret = pmic_read_interface(PMIC_RGS_CHRDET_ADDR, &present,
 				  PMIC_RGS_CHRDET_MASK, PMIC_RGS_CHRDET_SHIFT);
+#else
+	ret = -ENODEV;
 #endif
 #ifdef CONFIG_TCPC_HUSB311
 	if (!extcon->tcpc_dev) {
@@ -701,8 +1041,11 @@ static void jd_p10_detect(struct work_struct *work)
 		if (tdev) {
 			extcon->tcpc_nb.notifier_call = jd_p1_event;
 			if (register_tcp_dev_notifier(tdev, &extcon->tcpc_nb,
-						      TCP_NOTIFY_TYPE_USB) == 0) {
+						      TCP_NOTIFY_TYPE_USB |
+						      TCP_NOTIFY_TYPE_VBUS |
+						      TCP_NOTIFY_TYPE_MISC) == 0) {
 				extcon->tcpc_dev = tdev;
+				extcon->jd_tcpc_unregistered = false;
 				dev_info(extcon->dev, "JD_USB TCPC late bind ok\n");
 			} else {
 				put_device(&tdev->dev);
@@ -724,35 +1067,105 @@ static void jd_p10_detect(struct work_struct *work)
 		delay_ms = 40;
 		goto rearm;
 	}
-
 #ifdef CONFIG_JD_P10_USB_CHRDET
-	/* Two matching PMIC samples. Cable presence is independent of MUSB. */
 	WRITE_ONCE(jd_cable_present, !!present);
 #ifdef CONFIG_CHARGER_SGM415XX
 	jd_p10_set_sample(!!present);
 #endif
 #endif
 	new_dr = present ? DUAL_PROP_DR_DEVICE : DUAL_PROP_DR_NONE;
-	if (extcon->c_role == new_dr)
-		goto rearm;
 
-	role = present ? USB_ROLE_DEVICE : USB_ROLE_NONE;
-	ret = usb_role_switch_set_role(extcon->role_sw, role);
-	if (ret) {
-		dev_warn_ratelimited(extcon->dev, "JD_USB switch %d\n", ret);
+apply:
+	if (READ_ONCE(extcon->jd_shutting_down))
+		return;
+
+	/* Latched VBUS failure (ON or OFF): wait for backoff. An edge clears
+	 * the latch in jd_p1_event. */
+	if (READ_ONCE(extcon->jd_vbus_fail) &&
+	    !time_after_eq(jiffies, extcon->jd_vbus_retry_jiffies)) {
+		delay_ms = extcon->jd_vbus_backoff_ms ?
+			   extcon->jd_vbus_backoff_ms : 250;
 		goto rearm;
 	}
-	ret = extcon_set_state_sync(extcon->edev, EXTCON_USB, present);
-	if (ret) {
-		extcon->c_role = UINT_MAX;
-		dev_warn_ratelimited(extcon->dev, "JD_USB extcon %d\n", ret);
-		goto rearm;
+
+	role_changed = (extcon->c_role != new_dr);
+	vbus_was_on = (extcon->vbus_state != JD_VBUS_OFF);
+
+	/* Step 1: independent stop path. Whenever VBUS is not wanted, drive
+	 * it OFF before touching the data role, even when c_role is
+	 * unchanged/NONE or the state is UNKNOWN after a failed call. */
+	if (!want_vbus && extcon->vbus_state != JD_VBUS_OFF) {
+		ret = jd_vbus_stop(extcon);
+		if (ret) {
+			delay_ms = extcon->jd_vbus_backoff_ms;
+			if (extcon->c_role != DUAL_PROP_DR_NONE ||
+			    extcon->jd_role_unknown) {
+				if (jd_role_enter_none(extcon))
+					extcon->jd_role_unknown = true;
+			}
+			goto rearm;
+		}
 	}
-	extcon->c_role = new_dr;
-	dev_info(extcon->dev, "JD_USB %s=%u requested=%s\n",
-		 IS_ENABLED(CONFIG_TCPC_HUSB311) ? "CC_DATA" : "CHRDET",
-		 present, present ? "device" : "none");
+
+	/* Step 2: two-phase role switch. Any failure fails closed. */
+	if (role_changed) {
+		ret = jd_role_enter_none(extcon);
+		if (ret) {
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB role none %d\n", ret);
+			jd_p10_fail_safe(extcon, "enter-none");
+			goto rearm;
+		}
+		if (new_dr != DUAL_PROP_DR_NONE) {
+			role = (new_dr == DUAL_PROP_DR_HOST) ?
+			       USB_ROLE_HOST : USB_ROLE_DEVICE;
+			ret = usb_role_switch_set_role(extcon->role_sw, role);
+			if (ret) {
+				extcon->jd_role_unknown = true;
+				dev_warn_ratelimited(extcon->dev,
+					"JD_USB switch %d\n", ret);
+				jd_p10_fail_safe(extcon, "set-role");
+				goto rearm;
+			}
+		}
+	}
+
+	/* Step 3: enable VBUS only after the role switch succeeded. On
+	 * failure latch + roll back to NONE and force the stop path. */
+	if (want_vbus && extcon->vbus_state != JD_VBUS_ON) {
+		ret = mtk_usb_extcon_set_vbus(extcon, true);
+		if (ret) {
+			jd_vbus_latch_fail(extcon);
+			jd_p10_fail_safe(extcon, "vbus-on");
+			delay_ms = extcon->jd_vbus_backoff_ms;
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB vbus on failed %d backoff=%ums\n",
+				ret, extcon->jd_vbus_backoff_ms);
+			goto rearm;
+		}
+	}
+
+	/* Step 4: commit role/extcon state only after VBUS succeeded. */
+	if (role_changed) {
+		ret = jd_role_commit_state(extcon, new_dr);
+		if (ret) {
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB extcon %d\n", ret);
+			jd_p10_fail_safe(extcon, "commit");
+			goto rearm;
+		}
+	}
+
+	/* Fully applied. */
+	jd_vbus_clear_fail(extcon);
+	if (role_changed ||
+	    vbus_was_on != (extcon->vbus_state != JD_VBUS_OFF))
+		dev_info(extcon->dev,
+			 "JD_USB arb requested=%u vbus_state=%d want_vbus=%d\n",
+			 new_dr, extcon->vbus_state, want_vbus);
 rearm:
+	if (READ_ONCE(extcon->jd_shutting_down))
+		return;
 	queue_delayed_work(system_freezable_wq, &extcon->jd_work,
 			   msecs_to_jiffies(delay_ms));
 }
@@ -824,15 +1237,44 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	/* Single owner. Never register the generic ID/PSY/host callbacks. */
 	extcon->jd_sample = -1;
+	extcon->jd_dr_override = -1;
+	extcon->jd_power_role = JD_PR_UNKNOWN;
+	extcon->jd_source_vbus_req = JD_VBUS_REQ_UNKNOWN;
+	extcon->vbus_state = JD_VBUS_UNKNOWN;
 	extcon->c_role = UINT_MAX;
+	extcon->jd_vbus_fail = false;
+	extcon->jd_vbus_backoff_ms = 0;
+	extcon->jd_vbus_retry_jiffies = 0;
+	extcon->jd_role_unknown = false;
+	extcon->jd_irq_registered = false;
+	extcon->jd_irq_wake_enabled = false;
+	extcon->jd_tcpc_unregistered = false;
+	extcon->jd_shutting_down = false;
 	INIT_DELAYED_WORK(&extcon->jd_work, jd_p10_detect);
-	platform_set_drvdata(pdev, extcon);
+	extcon->id_gpiod = devm_gpiod_get_optional(dev, "id", GPIOD_IN);
+	if (IS_ERR(extcon->id_gpiod)) {
+		int gerr = PTR_ERR(extcon->id_gpiod);
+
+		extcon->id_gpiod = NULL;
+		if (gerr == -EPROBE_DEFER) {
+			usb_role_switch_put(extcon->role_sw);
+			device_connection_remove(&extcon->dev_conn);
+			kfree(extcon->dev_conn.endpoint[0]);
+			return -EPROBE_DEFER;
+		}
+		dev_warn(dev, "JD_USB id gpio unavailable: %d\n", gerr);
+	}
+#if !defined(ADAPT_CHARGER_V1)
+	dev_warn(dev, "JD_USB built without ADAPT_CHARGER_V1: no vbus regulator acquired\n");
+#endif
 #ifdef CONFIG_TCPC_HUSB311
 	extcon->tcpc_dev = tcpc_dev_get_by_name("type_c_port0");
 	if (extcon->tcpc_dev) {
 		extcon->tcpc_nb.notifier_call = jd_p1_event;
 		ret = register_tcp_dev_notifier(extcon->tcpc_dev,
-				&extcon->tcpc_nb, TCP_NOTIFY_TYPE_USB);
+				&extcon->tcpc_nb,
+				TCP_NOTIFY_TYPE_USB | TCP_NOTIFY_TYPE_VBUS |
+				TCP_NOTIFY_TYPE_MISC);
 		if (ret < 0) {
 			put_device(&extcon->tcpc_dev->dev);
 			extcon->tcpc_dev = NULL;
@@ -855,6 +1297,41 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 #else
 	dev_info(dev, "JD_USB MT6358 peripheral detection active\n");
 #endif
+	if (extcon->id_gpiod) {
+		int id_irq = gpiod_to_irq(extcon->id_gpiod);
+		int id_val;
+
+		if (id_irq >= 0) {
+			extcon->id_irq = id_irq;
+			ret = request_threaded_irq(extcon->id_irq, NULL,
+					jd_p10_id_irq,
+					IRQF_TRIGGER_RISING |
+					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					dev_name(dev), extcon);
+			if (ret < 0) {
+				dev_warn(dev, "JD_USB id irq %d request failed: %d\n",
+					 extcon->id_irq, ret);
+				extcon->id_irq = 0;
+			} else {
+				extcon->jd_irq_registered = true;
+				ret = enable_irq_wake(extcon->id_irq);
+				if (ret < 0)
+					dev_warn(dev,
+						"JD_USB id irq wake failed: %d\n",
+						ret);
+				else
+					extcon->jd_irq_wake_enabled = true;
+			}
+		} else {
+			dev_warn(dev, "JD_USB id gpio has no irq: %d\n", id_irq);
+		}
+		id_val = gpiod_get_value_cansleep(extcon->id_gpiod);
+		if (id_val < 0)
+			dev_warn(dev, "JD_USB id read at probe: %d\n", id_val);
+		else
+			dev_info(dev, "JD_USB id value : %d\n", id_val);
+	}
+	platform_set_drvdata(pdev, extcon);
 	queue_delayed_work(system_freezable_wq, &extcon->jd_work, 0);
 	return 0;
 #endif
@@ -928,27 +1405,65 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int mtk_usb_extcon_remove(struct platform_device *pdev)
-{
-	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
-
-#ifdef CONFIG_TCPC_HUSB311
-	if (extcon->tcpc_dev)
-		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB);
-#endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
+{
+	int ret;
+
+	WRITE_ONCE(extcon->jd_shutting_down, true);
+	if (extcon->jd_irq_registered) {
+		if (extcon->jd_irq_wake_enabled) {
+			ret = disable_irq_wake(extcon->id_irq);
+			if (ret)
+				dev_warn(extcon->dev,
+					"JD_USB disable_irq_wake: %d\n", ret);
+			extcon->jd_irq_wake_enabled = false;
+		}
+		disable_irq(extcon->id_irq);
+	}
+#ifdef CONFIG_TCPC_HUSB311
+	if (extcon->tcpc_dev && !extcon->jd_tcpc_unregistered) {
+		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+					    TCP_NOTIFY_TYPE_USB |
+					    TCP_NOTIFY_TYPE_VBUS |
+					    TCP_NOTIFY_TYPE_MISC);
+		extcon->jd_tcpc_unregistered = true;
+	}
+#endif
 	cancel_delayed_work_sync(&extcon->jd_work);
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
 #endif
 	WRITE_ONCE(jd_cable_present, false);
-	usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
-	usb_role_switch_put(extcon->role_sw);
+	/* K209: force a real hardware OFF attempt, ignoring cached state. */
+	extcon->vbus_state = JD_VBUS_UNKNOWN;
+	ret = mtk_usb_extcon_set_vbus(extcon, false);
+	if (ret)
+		dev_warn(extcon->dev, "JD_USB cleanup vbus off: %d\n", ret);
+	ret = usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
+	if (ret)
+		dev_warn(extcon->dev, "JD_USB cleanup role none: %d\n", ret);
+	extcon_set_state_sync(extcon->edev, EXTCON_USB, false);
+	extcon_set_state_sync(extcon->edev, EXTCON_USB_HOST, false);
+	extcon->c_role = DUAL_PROP_DR_NONE;
+	if (release_irq && extcon->jd_irq_registered) {
+		free_irq(extcon->id_irq, extcon);
+		extcon->jd_irq_registered = false;
+	}
+}
 #endif
+
+static int mtk_usb_extcon_remove(struct platform_device *pdev)
+{
+	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
+
+#if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+	jd_p10_cleanup(extcon, true);
+	usb_role_switch_put(extcon->role_sw);
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev)
 		put_device(&extcon->tcpc_dev->dev);
+#endif
 #endif
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
@@ -961,23 +1476,14 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
-#ifdef CONFIG_TCPC_HUSB311
-	if (extcon->tcpc_dev)
-		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB);
-#endif
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
-	cancel_delayed_work_sync(&extcon->jd_work);
-#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
-	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
-#endif
-	WRITE_ONCE(jd_cable_present, false);
-	return;
-#endif
+	jd_p10_cleanup(extcon, true);
+#else
 	if (extcon->c_role == DUAL_PROP_DR_HOST) {
 		dev_info(extcon->dev, "set host vbus off when shutdown\n");
 		mtk_usb_extcon_set_vbus(extcon, false);
 	}
+#endif
 }
 
 static const struct of_device_id mtk_usb_extcon_of_match[] = {

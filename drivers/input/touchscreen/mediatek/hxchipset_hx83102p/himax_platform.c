@@ -741,7 +741,10 @@ int fb_notifier_callback(struct notifier_block *self,
 
 	if (!READ_ONCE(ic_boot_done)) {
 		E("%s: IC is booting\n", __func__);
-		return -ECANCELED;
+		/* K209: notifier callbacks return NOTIFY_DONE, never -ECANCELED
+		 * (which carries NOTIFY_STOP_MASK and misleads callers).
+		 */
+		return NOTIFY_DONE;
 	}
 
 	if (evdata && evdata->data &&

@@ -268,9 +268,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	bool id_event, vbus_event;
 	static bool first_init = true;
 
-	if (jd_p10_device_only() && role == USB_ROLE_HOST)
-		return -EOPNOTSUPP;
-
+	/* K170: allow Type-C source (OTG host) in hybrid builds. */
 	dev_info(dev, "role_sx_set role %d, latest_role: %d\n",
 		role, otg_sx->latest_role);
 

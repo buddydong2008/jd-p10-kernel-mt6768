@@ -3,6 +3,18 @@
  * Copyright (C) 2020 MediaTek Inc.
  */
 
+enum jd_vbus_state {
+	JD_VBUS_UNKNOWN = 0,
+	JD_VBUS_OFF,
+	JD_VBUS_ON,
+};
+
+enum jd_vbus_request {
+	JD_VBUS_REQ_UNKNOWN = 0,
+	JD_VBUS_REQ_ON,
+	JD_VBUS_REQ_OFF,
+};
+
 struct mtk_extcon_info {
 	struct device *dev;
 	struct extcon_dev *edev;
@@ -15,13 +27,24 @@ struct mtk_extcon_info {
 	unsigned int vbus_vol;
 	unsigned int vbus_cur;
 	unsigned int id_irq;
-	bool vbus_on;
+	int vbus_state; /* enum jd_vbus_state; UNKNOWN forces hardware call */
 	struct device_connection dev_conn;
 	struct power_supply *usb_psy;
 	struct notifier_block psy_nb;
 	struct delayed_work wq_detcable;
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
 	int jd_sample;
+	int jd_dr_override; /* -1: follow CC attach state; else DUAL_PROP_DR_* */
+	int jd_power_role; /* enum jd_power_role */
+	int jd_source_vbus_req; /* enum jd_vbus_request; never implies PR */
+	bool jd_vbus_fail;
+	unsigned int jd_vbus_backoff_ms;
+	unsigned long jd_vbus_retry_jiffies;
+	bool jd_role_unknown;
+	bool jd_irq_registered;
+	bool jd_irq_wake_enabled;
+	bool jd_tcpc_unregistered;
+	bool jd_shutting_down;
 	struct delayed_work jd_work;
 #endif
 #ifdef CONFIG_TCPC_CLASS
@@ -53,6 +76,12 @@ enum {
 	DUAL_PROP_DR_HOST = 0,
 	DUAL_PROP_DR_DEVICE,
 	DUAL_PROP_DR_NONE,
+};
+
+enum jd_power_role {
+	JD_PR_SNK = 0,
+	JD_PR_SRC,
+	JD_PR_UNKNOWN,
 };
 
 #if defined ADAPT_PSY_V1

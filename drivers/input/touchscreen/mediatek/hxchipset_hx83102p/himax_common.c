@@ -2903,10 +2903,31 @@ enum hrtimer_restart himax_ts_timer_func(struct hrtimer *timer)
 }
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+/*
+ * K209 readiness predicate. FB callbacks may touch the panel/IRQ path only
+ * after probe completed chip init, the boot-upgrade flag is clear, and the
+ * input IRQ is either registered+enabled (IRQ mode) or the polling workqueue
+ * exists (polling fallback). A missing private_ts is never ready.
+ */
+static bool jd_p10_fb_ready(struct himax_ts_data *ts)
+{
+	if (!ts || ts != READ_ONCE(private_ts))
+		return false;
+	if (READ_ONCE(g_boot_upgrade_flag))
+		return false;
+	if (!READ_ONCE(g_hx_chip_inited))
+		return false;
+	if (ts->use_irq)
+		return ts->hx_irq > 0 && READ_ONCE(ts->irq_enabled) &&
+		       atomic_read(&ts->irq_state) != 0;
+	return READ_ONCE(ts->himax_wq) != NULL;
+}
+
 static void himax_boot_upgrade(struct work_struct *work)
 {
 	int fw_sts = -1;
 	bool update_ok = true;
+	struct himax_ts_data *ts;
 
 	fw_sts = i_get_FW();
 	if (fw_sts < NO_ERR)
@@ -2934,18 +2955,27 @@ UPDATE_FW:
 		I("%s: Update FW success\n", __func__);
 	}
 	if (update_ok) {
-		g_boot_upgrade_flag = 0;
+		WRITE_ONCE(g_boot_upgrade_flag, 0);
 		pr_err("JD_K96 cleared boot_upgrade_flag -> local_init keeps IRQ enabled\n");
-		/* K207: asynchronous path (non-FAST_INIT) arms FB notifier only
-		 * after probe and deferred FW update have both completed.
+		/* K209: deferred (non-FAST_INIT) path arms FB notifier only after
+		 * probe and deferred FW update completed, using the same
+		 * readiness predicate as the probe tail.
 		 */
 		if (READ_ONCE(g_hx_chip_inited)) {
-			if (private_ts && private_ts->use_irq && private_ts->hx_irq > 0)
+			ts = READ_ONCE(private_ts);
+			if (ts && ts->use_irq)
 				himax_int_enable(1);
-			WRITE_ONCE(ic_boot_done, true);
-			pr_info("JD_K207 deferred boot upgrade ready: irq=%d enabled=%d\n",
-				private_ts ? private_ts->hx_irq : -1,
-				private_ts ? private_ts->irq_enabled : -1);
+			if (jd_p10_fb_ready(ts)) {
+				WRITE_ONCE(ic_boot_done, true);
+				pr_info("JD_K209 deferred boot upgrade ready: irq=%d enabled=%d use_irq=%d\n",
+					ts->hx_irq, ts->irq_enabled, ts->use_irq);
+			} else {
+				WRITE_ONCE(ic_boot_done, false);
+				pr_err("JD_K209 deferred boot upgrade held off: ts=%px use_irq=%d irq=%d enabled=%d polling_wq=%px\n",
+				       ts, ts ? ts->use_irq : -1, ts ? ts->hx_irq : -1,
+				       ts ? ts->irq_enabled : -1,
+				       ts ? ts->himax_wq : NULL);
+			}
 		}
 	}
 
@@ -3013,7 +3043,7 @@ static void himax_resume_work_func(struct work_struct *work)
 int himax_chip_common_init(void)
 {
 
-	int i = 0, ret = 0, idx = 0;
+	int i = 0, ret = 0, idx = 0, irq_ret = 0;
 	int err = PROBE_FAIL;
 	struct himax_ts_data *ts = private_ts;
 	struct himax_i2c_platform_data *pdata;
@@ -3181,19 +3211,11 @@ found_hx_chip:
 		goto err_jd_boot;
 	}
 #else
-	queue_delayed_work(ts->himax_boot_upgrade_wq, &ts->work_boot_upgrade,
-			msecs_to_jiffies(2000));
-#if defined(HX_ZERO_FLASH)
-	{
-		pr_err("JD_K55 early irq register before boot_upgrade\n");
-		himax_ts_register_interrupt();
-		himax_int_enable(1);
-		pr_err("JD_K40 boot_upgrade inline in probe begin\n");
-		cancel_delayed_work_sync(&ts->work_boot_upgrade);
-		himax_boot_upgrade(&ts->work_boot_upgrade.work);
-		pr_err("JD_K40 boot_upgrade inline in probe done\n");
-	}
-#endif
+	/* K209: non-FAST_INIT is a single deferred owner. It must not
+	 * register/enable IRQs before input_register/irq_lock_init and must
+	 * not call himax_boot_upgrade inline beside the queued worker.
+	 * The work is queued once at the end of a successful probe.
+	 */
 #endif
 #endif
 
@@ -3276,11 +3298,15 @@ found_hx_chip:
 		goto err_creat_proc_file_failed;
 	}
 
-	if (!ts->hx_irq)
-		himax_ts_register_interrupt();
+	if (!ts->hx_irq) {
+		irq_ret = himax_ts_register_interrupt();
+		if (irq_ret)
+			pr_err("JD_K209 register_interrupt ret=%d use_irq=%d hx_irq=%d polling_wq=%px\n",
+			       irq_ret, ts->use_irq, ts->hx_irq, ts->himax_wq);
+	}
 #ifdef CONFIG_JD_P10_HX_FAST_INIT
-	pr_info("JD_HX input registered irq=%d use_irq=%d enabled=%d\n",
-		ts->hx_irq, ts->use_irq, ts->irq_enabled);
+	pr_info("JD_HX input registered irq=%d use_irq=%d enabled=%d reg_ret=%d\n",
+		ts->hx_irq, ts->use_irq, ts->irq_enabled, irq_ret);
 #endif
 
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_DEBUG)
@@ -3293,18 +3319,28 @@ found_hx_chip:
 		himax_int_enable(0);
 #endif
 	WRITE_ONCE(g_hx_chip_inited, true);
-	/* K202/K207: arm fb_notifier_callback only when FW boot is complete
-	 * and the IRQ state is usable. In the deferred (non-FAST_INIT) path the
-	 * upgrade worker arms it after clearing g_boot_upgrade_flag.
+	/* K209: arm fb_notifier_callback only through the unified readiness
+	 * predicate. The deferred (non-FAST_INIT) path arms it in the boot
+	 * upgrade worker after clearing g_boot_upgrade_flag.
 	 */
-	if (!g_boot_upgrade_flag && (!ts->use_irq || ts->irq_enabled)) {
+	if (jd_p10_fb_ready(ts)) {
 		WRITE_ONCE(ic_boot_done, true);
-	} else if (g_boot_upgrade_flag) {
-		pr_err("JD_K207 ic_boot_done deferred until boot upgrade completes\n");
+	} else if (READ_ONCE(g_boot_upgrade_flag)) {
+		WRITE_ONCE(ic_boot_done, false);
+		pr_err("JD_K209 ic_boot_done deferred until boot upgrade completes\n");
 	} else {
-		pr_err("JD_K207 ic_boot_done held off: use_irq=%d irq_enabled=%d\n",
-			ts->use_irq, ts->irq_enabled);
+		WRITE_ONCE(ic_boot_done, false);
+		pr_err("JD_K209 ic_boot_done held off: ts=%px use_irq=%d irq=%d enabled=%d state=%d polling_wq=%px reg_ret=%d\n",
+		       ts, ts->use_irq, ts->hx_irq, ts->irq_enabled,
+		       atomic_read(&ts->irq_state), ts->himax_wq, irq_ret);
 	}
+#if !defined(CONFIG_JD_P10_HX_FAST_INIT)
+	/* K209: single deferred boot-upgrade owner, queued after probe has
+	 * completed input registration, IRQ registration and irq_lock init.
+	 */
+	queue_delayed_work(ts->himax_boot_upgrade_wq, &ts->work_boot_upgrade,
+			msecs_to_jiffies(2000));
+#endif
 	return 0;
 
 err_creat_proc_file_failed:
@@ -3317,25 +3353,38 @@ err_creat_proc_file_failed:
 err_get_intr_bit_failed:
 #endif
 err_input_register_device_failed:
-	input_free_device(ts->input_dev);
-/*err_detect_failed:*/
-
 #if defined(HX_CONTAINER_SPEED_UP)
 	cancel_delayed_work_sync(&ts->ts_int_work);
 	destroy_workqueue(ts->ts_int_workqueue);
-err_create_ts_resume_wq_failed:
+#endif
+	input_free_device(ts->input_dev);
+#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+	goto err_boot_wq_cleanup;
+#else
+	goto err_power_cleanup;
 #endif
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+/* K209: every failure after himax_boot_upgrade_wq exists releases it.
+ * ts_int_workqueue creation fails before input registration, so it skips
+ * input_free_device; later labels fall through input cleanup first.
+ */
+#if defined(HX_CONTAINER_SPEED_UP)
+err_create_ts_resume_wq_failed:
+#endif
 #ifdef CONFIG_JD_P10_HX_FAST_INIT
 err_jd_boot:
 #endif
+err_boot_wq_cleanup:
 	cancel_delayed_work_sync(&ts->work_boot_upgrade);
 	destroy_workqueue(ts->himax_boot_upgrade_wq);
+	goto err_power_cleanup;
 err_boot_upgrade_wq_failed:
+	goto err_power_cleanup;
 #endif
-
+/*err_detect_failed:*/
 error_ic_detect_failed:
+err_power_cleanup:
 	himax_gpio_power_deconfig(pdata);
 #if !defined(CONFIG_OF)
 err_power_failed:
@@ -3361,12 +3410,25 @@ void himax_chip_common_deinit(void)
 {
 	struct himax_ts_data *ts = private_ts;
 
-	/* K207: stop new FB callbacks, then cancel the delayed registration
-	 * work before unregistering; blocking notifier unregister waits for any
-	 * in-flight callback (rwsem) before the rest of teardown begins.
+	/* K209 teardown order: gate notifier, quiesce the deferred boot worker,
+	 * quiesce resume work, cancel delayed notifier registration and
+	 * unregister FB/DRM synchronously, then free the IRQ and finally
+	 * release report/input/power resources. Clearing the flags is not a
+	 * barrier by itself: each producer is synchronously cancelled before
+	 * its dependencies are removed, and ic_boot_done is sealed false after
+	 * the boot worker has exited.
 	 */
 	WRITE_ONCE(ic_boot_done, false);
 	WRITE_ONCE(g_hx_chip_inited, false);
+#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+	cancel_delayed_work_sync(&ts->work_boot_upgrade);
+	destroy_workqueue(ts->himax_boot_upgrade_wq);
+#endif
+	WRITE_ONCE(ic_boot_done, false);
+#if defined(HX_CONTAINER_SPEED_UP)
+	cancel_delayed_work_sync(&ts->ts_int_work);
+	destroy_workqueue(ts->ts_int_workqueue);
+#endif
 #if defined(HX_CONFIG_FB)
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
@@ -3406,15 +3468,6 @@ void himax_chip_common_deinit(void)
 	wakeup_source_trash(&ts->ts_SMWP_wake_lock);
 #endif
 	input_free_device(ts->input_dev);
-#if defined(HX_CONTAINER_SPEED_UP)
-	cancel_delayed_work_sync(&ts->ts_int_work);
-	destroy_workqueue(ts->ts_int_workqueue);
-#endif
-
-#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
-	cancel_delayed_work_sync(&ts->work_boot_upgrade);
-	destroy_workqueue(ts->himax_boot_upgrade_wq);
-#endif
 	himax_gpio_power_deconfig(ts->pdata);
 	if (himax_mcu_cmd_struct_free)
 		himax_mcu_cmd_struct_free();
@@ -3658,4 +3711,3 @@ END:
 	I("%s: END\n", __func__);
 	return 0;
 }
-
