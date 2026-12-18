@@ -1330,6 +1330,23 @@ apply:
 			jd_p10_fail_safe(extcon, "commit", arb_gen);
 			goto rearm;
 		}
+		/* K219: jd_role_commit_state() publishes extcon state and may
+		 * sleep (extcon_set_state_sync/role switch). A new TCPC or ID edge
+		 * can therefore advance jd_arb_gen while this commit is in flight.
+		 * The pre-commit check alone cannot close that window. Revalidate
+		 * after the commit: if the snapshot is stale, roll the just-
+		 * published role back fail-closed (VBUS OFF, then role NONE) so
+		 * consumers never retain a stale HOST/DEVICE indication. The edge
+		 * already queued jd_work, which will apply the newest snapshot.
+		 * Never clear a failure latch owned by the newer generation.
+		 */
+		if (atomic_read(&extcon->jd_arb_gen) != arb_gen) {
+			dev_warn_ratelimited(extcon->dev,
+				"JD_K219 commit raced new generation; rolling back\n");
+			jd_p10_fail_safe(extcon, "commit-race", arb_gen);
+			delay_ms = 0;
+			goto rearm;
+		}
 	}
 
 	/* Fully applied for a still-current snapshot. */
