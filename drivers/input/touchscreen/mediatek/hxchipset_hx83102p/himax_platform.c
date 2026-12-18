@@ -701,7 +701,7 @@ int himax_common_remove_spi(struct spi_device *spi)
 
 	WRITE_ONCE(ic_boot_done, false);
 
-	if (g_hx_chip_inited)
+	if (READ_ONCE(g_hx_chip_inited))
 		himax_chip_common_deinit();
 
 	spi_set_drvdata(spi, NULL);

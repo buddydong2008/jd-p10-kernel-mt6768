@@ -2906,6 +2906,7 @@ enum hrtimer_restart himax_ts_timer_func(struct hrtimer *timer)
 static void himax_boot_upgrade(struct work_struct *work)
 {
 	int fw_sts = -1;
+	bool update_ok = true;
 
 	fw_sts = i_get_FW();
 	if (fw_sts < NO_ERR)
@@ -2926,12 +2927,27 @@ UPDATE_FW:
 		E("%s: Update FW fail\n", __func__);
 #ifdef CONFIG_JD_P10_HX_FAST_INIT
 		goto SKIP_UPDATE_FW;
+#else
+		update_ok = false;
 #endif
 	} else {
 		I("%s: Update FW success\n", __func__);
 	}
-	g_boot_upgrade_flag = 0;
-	pr_err("JD_K96 cleared boot_upgrade_flag -> local_init keeps IRQ enabled\n");
+	if (update_ok) {
+		g_boot_upgrade_flag = 0;
+		pr_err("JD_K96 cleared boot_upgrade_flag -> local_init keeps IRQ enabled\n");
+		/* K207: asynchronous path (non-FAST_INIT) arms FB notifier only
+		 * after probe and deferred FW update have both completed.
+		 */
+		if (READ_ONCE(g_hx_chip_inited)) {
+			if (private_ts && private_ts->use_irq && private_ts->hx_irq > 0)
+				himax_int_enable(1);
+			WRITE_ONCE(ic_boot_done, true);
+			pr_info("JD_K207 deferred boot upgrade ready: irq=%d enabled=%d\n",
+				private_ts ? private_ts->hx_irq : -1,
+				private_ts ? private_ts->irq_enabled : -1);
+		}
+	}
 
 SKIP_UPDATE_FW:
 	if (fw_sts == NO_ERR)
@@ -3080,7 +3096,8 @@ int himax_chip_common_init(void)
 	ts->power = pdata->power;
 #endif
 
-	g_hx_chip_inited = 0;
+	WRITE_ONCE(g_hx_chip_inited, 0);
+	WRITE_ONCE(ic_boot_done, false);
 	idx = himax_get_ksym_idx();
 	if (idx >= 0) {
 		if (isEmpty(idx) != 0) {
@@ -3275,11 +3292,19 @@ found_hx_chip:
 	if (g_boot_upgrade_flag)
 		himax_int_enable(0);
 #endif
-	/* K202: FW/input/IRQ init completed; allow fb_notifier_callback to
-	 * handle blank/unblank instead of rejecting every FB event.
+	WRITE_ONCE(g_hx_chip_inited, true);
+	/* K202/K207: arm fb_notifier_callback only when FW boot is complete
+	 * and the IRQ state is usable. In the deferred (non-FAST_INIT) path the
+	 * upgrade worker arms it after clearing g_boot_upgrade_flag.
 	 */
-	WRITE_ONCE(ic_boot_done, true);
-	g_hx_chip_inited = true;
+	if (!g_boot_upgrade_flag && (!ts->use_irq || ts->irq_enabled)) {
+		WRITE_ONCE(ic_boot_done, true);
+	} else if (g_boot_upgrade_flag) {
+		pr_err("JD_K207 ic_boot_done deferred until boot upgrade completes\n");
+	} else {
+		pr_err("JD_K207 ic_boot_done held off: use_irq=%d irq_enabled=%d\n",
+			ts->use_irq, ts->irq_enabled);
+	}
 	return 0;
 
 err_creat_proc_file_failed:
@@ -3336,6 +3361,34 @@ void himax_chip_common_deinit(void)
 {
 	struct himax_ts_data *ts = private_ts;
 
+	/* K207: stop new FB callbacks, then cancel the delayed registration
+	 * work before unregistering; blocking notifier unregister waits for any
+	 * in-flight callback (rwsem) before the rest of teardown begins.
+	 */
+	WRITE_ONCE(ic_boot_done, false);
+	WRITE_ONCE(g_hx_chip_inited, false);
+#if defined(HX_CONFIG_FB)
+	cancel_delayed_work_sync(&ts->work_att);
+	destroy_workqueue(ts->himax_att_wq);
+	if (fb_unregister_client(&ts->fb_notif))
+		E("Error occurred while unregistering fb_notifier.\n");
+#elif defined(HX_CONFIG_DRM)
+	cancel_delayed_work_sync(&ts->work_att);
+	destroy_workqueue(ts->himax_att_wq);
+#if defined(__HIMAX_MOD__)
+	hx_msm_drm_unregister_client =
+		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
+	if (hx_msm_drm_unregister_client != NULL) {
+		if (hx_msm_drm_unregister_client(&ts->fb_notif))
+			E("Error occurred while unregistering drm_notifier.\n");
+	} else
+		E("hx_msm_drm_unregister_client is NULL\n");
+#else
+	if (msm_drm_unregister_client(&ts->fb_notif))
+		E("Error occurred while unregistering drm_notifier.\n");
+#endif
+#endif
+
 	himax_ts_unregister_interrupt();
 
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_INSPECT)
@@ -3351,27 +3404,6 @@ void himax_chip_common_deinit(void)
 
 #if defined(HX_SMART_WAKEUP)
 	wakeup_source_trash(&ts->ts_SMWP_wake_lock);
-#endif
-#if defined(HX_CONFIG_FB)
-	if (fb_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering fb_notifier.\n");
-	cancel_delayed_work_sync(&ts->work_att);
-	destroy_workqueue(ts->himax_att_wq);
-#elif defined(HX_CONFIG_DRM)
-#if defined(__HIMAX_MOD__)
-	hx_msm_drm_unregister_client =
-		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
-	if (hx_msm_drm_unregister_client != NULL) {
-		if (hx_msm_drm_unregister_client(&ts->fb_notif))
-			E("Error occurred while unregistering drm_notifier.\n");
-	} else
-		E("hx_msm_drm_unregister_client is NULL\n");
-#else
-	if (msm_drm_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering drm_notifier.\n");
-#endif
-	cancel_delayed_work_sync(&ts->work_att);
-	destroy_workqueue(ts->himax_att_wq);
 #endif
 	input_free_device(ts->input_dev);
 #if defined(HX_CONTAINER_SPEED_UP)
@@ -3554,6 +3586,9 @@ int himax_chip_common_resume(struct himax_ts_data *ts)
 			ts->pdata->power(1);
 #ifdef CONFIG_JD_P10_HX_CHECKED_RESUME
 	if (ts->use_irq && !ts->SMWP_enable && !ts->in_self_test) {
+		/* K207: keep ic_boot_done armed on a failed wake so the next FB
+		 * unblank still enters this resume path and retries the reload.
+		 */
 		result = jd_p10_resume_irq(ts);
 		if (result) {
 			ts->suspended = true;
