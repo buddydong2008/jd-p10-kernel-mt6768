@@ -645,6 +645,13 @@ static int himax_common_probe_spi(struct spi_device *spi)
 	/* Allocate driver data */
 	I("%s:IN!\n", __func__);
 
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	if (himax_fb_teardown_leak_required()) {
+		pr_err("K218 FB/DRM notifier teardown incomplete; refusing SPI probe\n");
+		return -EBUSY;
+	}
+#endif
+
 	gBuffer = kzalloc(sizeof(uint8_t) * (HX_MAX_WRITE_SZ + 2), GFP_KERNEL);
 	if (gBuffer == NULL) {
 		E("%s: allocate gBuffer failed\n", __func__);
@@ -687,6 +694,12 @@ static int himax_common_probe_spi(struct spi_device *spi)
 	return ret;
 
 err_common_init_failed:
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	if (himax_fb_teardown_leak_required()) {
+		pr_err("K218 notifier teardown incomplete; leaking ts=%px and gBuffer\n", ts);
+		return ret;
+	}
+#endif
 err_spi_setup:
 	kfree(ts);
 err_alloc_data_failed:
@@ -700,10 +713,23 @@ int himax_common_remove_spi(struct spi_device *spi)
 {
 	int ret = 0;
 
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	if (himax_fb_teardown_leak_required()) {
+		pr_err("K218 notifier teardown incomplete; skipping remove cleanup\n");
+		return 0;
+	}
+#endif
 	WRITE_ONCE(ic_boot_done, false);
 
 	if (READ_ONCE(g_hx_chip_inited))
 		himax_chip_common_deinit();
+
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	if (himax_fb_teardown_leak_required()) {
+		pr_err("K218 deinit notifier teardown incomplete; keeping gBuffer and drvdata\n");
+		return ret;
+	}
+#endif
 
 	spi_set_drvdata(spi, NULL);
 	kfree(gBuffer);

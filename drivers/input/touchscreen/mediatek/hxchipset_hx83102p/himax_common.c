@@ -3051,6 +3051,16 @@ static int hx_chk_flash_sts(void)
  */
 static bool himax_fb_stale_notifier;
 
+/* K218: exported read-only view of the sticky fail-closed latch for the
+ * platform probe/remove cleanup paths, which otherwise free ts/gBuffer
+ * after himax_chip_common_init()/deinit() returned with a notifier still
+ * linked in the kernel notifier chain.
+ */
+bool himax_fb_teardown_leak_required(void)
+{
+	return READ_ONCE(himax_fb_stale_notifier);
+}
+
 static void himax_fb_register(struct work_struct *work)
 {
 	int ret = 0;
@@ -3472,8 +3482,15 @@ err_creat_proc_file_failed:
 	 */
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
-	if (himax_fb_unregister(ts))
+	if (himax_fb_unregister(ts)) {
 		E("K217 failed-probe notifier unregister failed; sticky fail-closed set\n");
+		/* K218: keep ts and every sub-resource alive. platform probe
+		 * observes himax_fb_teardown_leak_required() and skips
+		 * kfree(ts)/kfree(gBuffer); the linked notifier node stays valid.
+		 */
+		probe_fail_flag = 1;
+		return err;
+	}
 err_get_intr_bit_failed:
 #endif
 err_input_register_device_failed:

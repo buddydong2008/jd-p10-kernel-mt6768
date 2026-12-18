@@ -591,6 +591,8 @@ int himax_report_data_init(void);
 
 int himax_dev_set(struct himax_ts_data *ts);
 int himax_input_register_device(struct input_dev *input_dev);
-
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+bool himax_fb_teardown_leak_required(void);
 #endif
 
+#endif
