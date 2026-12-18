@@ -875,6 +875,33 @@ void himax_parse_assign_cmd(uint32_t addr, uint8_t *cmd, int len)
 }
 EXPORT_SYMBOL(himax_parse_assign_cmd);
 
+/* K210: release input devices according to whether they were registered. */
+static void himax_input_release(struct himax_ts_data *ts)
+{
+	if (!ts)
+		return;
+
+	if (ts->input_dev) {
+		if (ts->input_registered) {
+			input_unregister_device(ts->input_dev);
+			ts->input_registered = false;
+		} else {
+			input_free_device(ts->input_dev);
+		}
+		ts->input_dev = NULL;
+	}
+
+	if (ts->hx_pen_dev) {
+		if (ts->pen_registered) {
+			input_unregister_device(ts->hx_pen_dev);
+			ts->pen_registered = false;
+		} else {
+			input_free_device(ts->hx_pen_dev);
+		}
+		ts->hx_pen_dev = NULL;
+	}
+}
+
 int himax_input_register(struct himax_ts_data *ts)
 {
 	int ret = 0;
@@ -954,6 +981,7 @@ int himax_input_register(struct himax_ts_data *ts)
 /*			0, 0);*/
 
 	if (himax_input_register_device(ts->input_dev) == 0) {
+		ts->input_registered = true;
 		ret = NO_ERR;
 	} else {
 		E("%s: input register fail\n", __func__);
@@ -988,6 +1016,7 @@ int himax_input_register(struct himax_ts_data *ts)
 			ts->pdata->abs_y_max, ts->pdata->abs_y_fuzz, 0);
 
 	if (himax_input_register_device(ts->hx_pen_dev) == 0) {
+		ts->pen_registered = true;
 		ret = NO_ERR;
 	} else {
 		E("%s: input register pen fail\n", __func__);
@@ -3264,7 +3293,7 @@ found_hx_chip:
 	ret = himax_input_register(ts);
 	if (ret) {
 		E("%s: Unable to register %s input device\n",
-			__func__, ts->input_dev->name);
+			__func__, ts->input_dev ? ts->input_dev->name : "(null)");
 		goto err_input_register_device_failed;
 	}
 
@@ -3357,7 +3386,7 @@ err_input_register_device_failed:
 	cancel_delayed_work_sync(&ts->ts_int_work);
 	destroy_workqueue(ts->ts_int_workqueue);
 #endif
-	input_free_device(ts->input_dev);
+	himax_input_release(ts);
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 	goto err_boot_wq_cleanup;
 #else
@@ -3467,7 +3496,7 @@ void himax_chip_common_deinit(void)
 #if defined(HX_SMART_WAKEUP)
 	wakeup_source_trash(&ts->ts_SMWP_wake_lock);
 #endif
-	input_free_device(ts->input_dev);
+	himax_input_release(ts);
 	himax_gpio_power_deconfig(ts->pdata);
 	if (himax_mcu_cmd_struct_free)
 		himax_mcu_cmd_struct_free();

@@ -451,8 +451,10 @@ struct himax_ts_data {
 	struct workqueue_struct *himax_wq;
 	struct work_struct work;
 	struct input_dev *input_dev;
+	bool input_registered;
 
 	struct input_dev *hx_pen_dev;
+	bool pen_registered;
 
 	struct hrtimer timer;
 	struct i2c_client *client;

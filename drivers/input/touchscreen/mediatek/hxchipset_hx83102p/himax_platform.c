@@ -106,7 +106,8 @@ int himax_dev_set(struct himax_ts_data *ts)
 	if (ts->hx_pen_dev == NULL) {
 		ret = -ENOMEM;
 		E("%s: Failed to allocate input device-hx_pen_dev\n", __func__);
-		input_free_device(ts->input_dev);
+		/* K210: leave input_dev for himax_input_release() in probe cleanup;
+		 * freeing it here left a dangling ts->input_dev pointer. */
 		return ret;
 	}
 
