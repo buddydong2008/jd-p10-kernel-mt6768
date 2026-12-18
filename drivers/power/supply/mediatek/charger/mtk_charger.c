@@ -1711,16 +1711,17 @@ static int mtk_charger_plug_out(struct charger_manager *info)
  */
 static void jd_p10_try_notify_charging(struct charger_manager *info)
 {
-	int temp;
-
+	/* K214: OEM mtk_charger_int_handler notifies START_CHARGING without
+	 * sampling battery temperature (stock 0xffffff8008bd9a80-0x8bd9b00).
+	 * Thermal protection is enforced every polling pass by
+	 * charger_check_status(): 0..50 C with 6/3 C hysteresis from DT/defaults.
+	 */
 	if (info->jd_charging_notified)
 		return;
-	temp = battery_get_bat_temperature();
-	if (temp >= 0 && temp <= 60) {
-		info->jd_charging_notified = true;
-		charger_manager_notifier(info,
-					 CHARGER_NOTIFY_START_CHARGING);
-	}
+	info->jd_charging_notified = true;
+	chr_err("JD_K214: notify START_CHARGING, thermal via charger_check_status\n");
+	charger_manager_notifier(info,
+				 CHARGER_NOTIFY_START_CHARGING);
 }
 
 static bool jd_p10_manage(struct charger_manager *info, int cable, int type)
