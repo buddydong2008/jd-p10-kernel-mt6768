@@ -9,8 +9,10 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/jiffies.h>
+#include <linux/atomic.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/of_platform.h>
@@ -313,7 +315,7 @@ static int mtk_usb_extcon_set_vbus_v1(bool is_on)
  * drives the hardware. A failed call can never leave a stale ON/OFF cache:
  * the state becomes UNKNOWN so the next attempt re-asserts the rail.
  */
-static int mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
+static int __mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
 							bool is_on)
 {
 	int ret, want = is_on ? JD_VBUS_ON : JD_VBUS_OFF;
@@ -380,6 +382,20 @@ static int mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
 #endif //ADAPT_CHARGER_V1
 	extcon->vbus_state = want;
 	return 0;
+}
+
+/* Serialize every VBUS hardware transition. Role switches never take this
+ * lock, so an urgent SOURCE_VBUS OFF worker cannot wait behind a blocked
+ * usb_role_switch_set_role(). */
+static int mtk_usb_extcon_set_vbus(struct mtk_extcon_info *extcon,
+							bool is_on)
+{
+	int ret;
+
+	mutex_lock(&extcon->jd_vbus_lock);
+	ret = __mtk_usb_extcon_set_vbus(extcon, is_on);
+	mutex_unlock(&extcon->jd_vbus_lock);
+	return ret;
 }
 
 #ifdef CONFIG_TCPC_CLASS
@@ -623,6 +639,8 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 
 	if (!noti)
 		return NOTIFY_OK;
+	if (READ_ONCE(info->jd_shutting_down))
+		return NOTIFY_OK;
 	if (event == TCP_NOTIFY_TYPEC_STATE) {
 		WRITE_ONCE(info->jd_vbus_fail, false);
 		info->jd_vbus_backoff_ms = 0;
@@ -642,6 +660,7 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 				   JD_PR_SRC :
 				   (READ_ONCE(info->jd_power_role) == JD_PR_UNKNOWN ?
 				    JD_PR_SRC : READ_ONCE(info->jd_power_role)));
+		atomic_inc(&info->jd_arb_gen);
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
 	} else if (event == TCP_NOTIFY_DR_SWAP) {
 		if (noti->swap_state.new_role == PD_ROLE_DFP)
@@ -654,6 +673,7 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 		dev_info(info->dev, "JD_USB DR_SWAP new_role=%d override=%d\n",
 			 noti->swap_state.new_role,
 			 READ_ONCE(info->jd_dr_override));
+		atomic_inc(&info->jd_arb_gen);
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
 	} else if (event == TCP_NOTIFY_PR_SWAP) {
 		if (noti->swap_state.new_role == PD_ROLE_SOURCE)
@@ -667,6 +687,7 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 		dev_info(info->dev, "JD_USB PR_SWAP new_role=%d power_role=%d\n",
 			 noti->swap_state.new_role,
 			 READ_ONCE(info->jd_power_role));
+		atomic_inc(&info->jd_arb_gen);
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
 	} else if (event == TCP_NOTIFY_SOURCE_VBUS) {
 		/* K209: SOURCE_VBUS is a supply request only. mv==0 must not
@@ -681,6 +702,11 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 		dev_info(info->dev, "JD_USB source vbus req=%dmv power_role=%d\n",
 			 noti->vbus_state.mv,
 			 READ_ONCE(info->jd_power_role));
+		atomic_inc(&info->jd_arb_gen);
+		/* OFF must not wait for jd_work (which may be blocked inside a
+		 * role switch) nor for the failure latch. */
+		if (!noti->vbus_state.mv && info->jd_vbus_wq)
+			queue_work(info->jd_vbus_wq, &info->jd_vbus_stop_work);
 		mod_delayed_work(system_freezable_wq, &info->jd_work, 0);
 	}
 	return NOTIFY_OK;
@@ -749,6 +775,7 @@ static irqreturn_t jd_p10_id_irq(int irq, void *dev_id)
 
 	if (READ_ONCE(extcon->jd_shutting_down))
 		return IRQ_HANDLED;
+	atomic_inc(&extcon->jd_arb_gen);
 	extcon->jd_vbus_fail = false;
 	extcon->jd_vbus_backoff_ms = 0;
 	extcon->jd_vbus_retry_jiffies = 0;
@@ -854,19 +881,85 @@ static int jd_vbus_stop(struct mtk_extcon_info *extcon)
 	return ret;
 }
 
-/* Fail-closed: always drop hardware role indication to NONE and stop VBUS. */
+/* Fail-closed: stop VBUS first so a blocking role call cannot delay supply
+ * removal, then drop the hardware role indication to NONE. */
 static void jd_p10_fail_safe(struct mtk_extcon_info *extcon, const char *why)
 {
-	int r = jd_role_enter_none(extcon);
+	int r = jd_vbus_stop(extcon);
 
-	if (r)
-		dev_warn_ratelimited(extcon->dev,
-			"JD_USB fail_safe(%s) role none %d\n", why, r);
-	r = jd_vbus_stop(extcon);
 	if (r)
 		dev_warn_ratelimited(extcon->dev,
 			"JD_USB fail_safe(%s) vbus off %d backoff=%ums\n",
 			why, r, extcon->jd_vbus_backoff_ms);
+	r = jd_role_enter_none(extcon);
+	if (r)
+		dev_warn_ratelimited(extcon->dev,
+			"JD_USB fail_safe(%s) role none %d\n", why, r);
+}
+
+/* K213: enable VBUS only if the arbitration snapshot is still current.
+ * The generation check and the hardware call are atomic under jd_vbus_lock.
+ * If an input edge arrives while enabling, undo the enable before returning
+ * and let detect re-evaluate the latest inputs. */
+static int jd_vbus_try_on(struct mtk_extcon_info *extcon, unsigned int arb_gen)
+{
+	int ret, stop_ret = 0;
+	bool superseded = false;
+
+	mutex_lock(&extcon->jd_vbus_lock);
+	if (READ_ONCE(extcon->jd_shutting_down)) {
+		mutex_unlock(&extcon->jd_vbus_lock);
+		return -EAGAIN;
+	}
+	if (atomic_read(&extcon->jd_arb_gen) != arb_gen ||
+	    READ_ONCE(extcon->jd_source_vbus_req) == JD_VBUS_REQ_OFF) {
+		mutex_unlock(&extcon->jd_vbus_lock);
+		return -EAGAIN;
+	}
+	ret = __mtk_usb_extcon_set_vbus(extcon, true);
+	if (!ret &&
+	    (atomic_read(&extcon->jd_arb_gen) != arb_gen ||
+	     READ_ONCE(extcon->jd_source_vbus_req) == JD_VBUS_REQ_OFF)) {
+		stop_ret = __mtk_usb_extcon_set_vbus(extcon, false);
+		superseded = true;
+	}
+	mutex_unlock(&extcon->jd_vbus_lock);
+	if (superseded)
+		return stop_ret ? stop_ret : -EAGAIN;
+	return ret;
+}
+
+/* Dedicated urgent OFF worker (separate workqueue from jd_work). It ignores
+ * the failure latch/backoff and only waits for an in-flight VBUS transition
+ * on jd_vbus_lock, never for role switching. */
+static void jd_p10_vbus_stop_work(struct work_struct *work)
+{
+	struct mtk_extcon_info *extcon =
+		container_of(work, struct mtk_extcon_info, jd_vbus_stop_work);
+	bool stopped = false;
+	int ret = 0;
+
+	if (READ_ONCE(extcon->jd_shutting_down))
+		return;
+	if (READ_ONCE(extcon->jd_source_vbus_req) == JD_VBUS_REQ_OFF) {
+		mutex_lock(&extcon->jd_vbus_lock);
+		if (READ_ONCE(extcon->jd_source_vbus_req) == JD_VBUS_REQ_OFF) {
+			ret = __mtk_usb_extcon_set_vbus(extcon, false);
+			stopped = !ret;
+		}
+		mutex_unlock(&extcon->jd_vbus_lock);
+		if (ret) {
+			jd_vbus_latch_fail(extcon);
+			dev_warn_ratelimited(extcon->dev,
+				"JD_USB urgent vbus stop failed %d\n", ret);
+		} else if (stopped) {
+			jd_vbus_clear_fail(extcon);
+		}
+	}
+	/* If a newer request arrived while stopping, make detect re-evaluate;
+	 * never leave a confirmed OFF with a pending ON request. */
+	if (!READ_ONCE(extcon->jd_shutting_down))
+		mod_delayed_work(system_freezable_wq, &extcon->jd_work, 0);
 }
 
 static void jd_p10_detect(struct work_struct *work)
@@ -877,11 +970,13 @@ static void jd_p10_detect(struct work_struct *work)
 	unsigned int present = 0, delay_ms = 250, new_dr = DUAL_PROP_DR_NONE;
 	bool want_vbus = false;
 	bool role_changed, vbus_was_on;
+	unsigned int arb_gen;
 	enum usb_role role;
 	int ret = 0;
 
 	if (READ_ONCE(extcon->jd_shutting_down))
 		return;
+	arb_gen = atomic_read(&extcon->jd_arb_gen);
 
 #ifdef CONFIG_TCPC_HUSB311
 	if (extcon->tcpc_dev) {
@@ -892,7 +987,7 @@ static void jd_p10_detect(struct work_struct *work)
 		int id_rc = 1;
 		bool id_host = false, pr_src = false;
 		bool want_host = false, want_ufp_src = false;
-		bool host_denied = false;
+		bool host_denied = false, id_vbus_default = false;
 
 		if (extcon->id_gpiod)
 			id_rc = gpiod_get_value_cansleep(extcon->id_gpiod);
@@ -956,18 +1051,25 @@ static void jd_p10_detect(struct work_struct *work)
 		}
 		if (want_ufp_src && !pr_src)
 			want_ufp_src = false;
-
+		/* K213 VBUS request policy: UNKNOWN never enables CC-sourced
+		 * VBUS; CC SRC (host or SRC+UFP) requires explicit SOURCE_VBUS ON.
+		 * Legacy grounded-ID OTG (non-CC attach) defaults ON unless OFF.
+		 */
+		id_vbus_default = id_host &&
+			attach != TYPEC_ATTACHED_SRC &&
+			attach != TYPEC_ATTACHED_SNK;
 		if (want_host) {
 			WRITE_ONCE(jd_cable_present, false);
 			extcon->jd_sample = -1;
 			new_dr = DUAL_PROP_DR_HOST;
-			want_vbus = (req != JD_VBUS_REQ_OFF);
+			want_vbus = (req == JD_VBUS_REQ_ON) ||
+				(id_vbus_default && req != JD_VBUS_REQ_OFF);
 		} else if (want_ufp_src) {
-			/* SRC+UFP (DR_SWAP): DEVICE data role, VBUS stays PR_SRC. */
+			/* SRC+UFP (DR_SWAP): DEVICE data role; VBUS requires ON req. */
 			WRITE_ONCE(jd_cable_present, false);
 			extcon->jd_sample = -1;
 			new_dr = DUAL_PROP_DR_DEVICE;
-			want_vbus = (req != JD_VBUS_REQ_OFF);
+			want_vbus = (req == JD_VBUS_REQ_ON);
 		} else {
 			/* Sink/device/none path always forbids VBUS. Run the
 			 * independent stop path before waiting for a stable sample.
@@ -1078,26 +1180,22 @@ static void jd_p10_detect(struct work_struct *work)
 apply:
 	if (READ_ONCE(extcon->jd_shutting_down))
 		return;
-
-	/* Latched VBUS failure (ON or OFF): wait for backoff. An edge clears
-	 * the latch in jd_p1_event. */
-	if (READ_ONCE(extcon->jd_vbus_fail) &&
-	    !time_after_eq(jiffies, extcon->jd_vbus_retry_jiffies)) {
-		delay_ms = extcon->jd_vbus_backoff_ms ?
-			   extcon->jd_vbus_backoff_ms : 250;
+	if (atomic_read(&extcon->jd_arb_gen) != arb_gen) {
+		delay_ms = 0;
 		goto rearm;
 	}
 
 	role_changed = (extcon->c_role != new_dr);
 	vbus_was_on = (extcon->vbus_state != JD_VBUS_OFF);
 
-	/* Step 1: independent stop path. Whenever VBUS is not wanted, drive
-	 * it OFF before touching the data role, even when c_role is
-	 * unchanged/NONE or the state is UNKNOWN after a failed call. */
+	/* Step 1: independent stop path, BEFORE the latch/backoff gate.
+	 * Whenever VBUS is not wanted, drive it OFF regardless of c_role,
+	 * cached state or a prior ON/OFF failure latch. */
 	if (!want_vbus && extcon->vbus_state != JD_VBUS_OFF) {
 		ret = jd_vbus_stop(extcon);
 		if (ret) {
-			delay_ms = extcon->jd_vbus_backoff_ms;
+			delay_ms = extcon->jd_vbus_backoff_ms ?
+				   extcon->jd_vbus_backoff_ms : 250;
 			if (extcon->c_role != DUAL_PROP_DR_NONE ||
 			    extcon->jd_role_unknown) {
 				if (jd_role_enter_none(extcon))
@@ -1105,6 +1203,17 @@ apply:
 			}
 			goto rearm;
 		}
+		jd_vbus_clear_fail(extcon);
+	}
+
+	/* Only an ON retry waits for the VBUS failure backoff. OFF requests
+	 * were already serviced above and never reach this gate. */
+	if (want_vbus && extcon->vbus_state != JD_VBUS_ON &&
+	    READ_ONCE(extcon->jd_vbus_fail) &&
+	    !time_after_eq(jiffies, extcon->jd_vbus_retry_jiffies)) {
+		delay_ms = extcon->jd_vbus_backoff_ms ?
+			   extcon->jd_vbus_backoff_ms : 250;
+		goto rearm;
 	}
 
 	/* Step 2: two-phase role switch. Any failure fails closed. */
@@ -1133,8 +1242,12 @@ apply:
 	/* Step 3: enable VBUS only after the role switch succeeded. On
 	 * failure latch + roll back to NONE and force the stop path. */
 	if (want_vbus && extcon->vbus_state != JD_VBUS_ON) {
-		ret = mtk_usb_extcon_set_vbus(extcon, true);
+		ret = jd_vbus_try_on(extcon, arb_gen);
 		if (ret) {
+			if (ret == -EAGAIN) {
+				delay_ms = 0;
+				goto rearm;
+			}
 			jd_vbus_latch_fail(extcon);
 			jd_p10_fail_safe(extcon, "vbus-on");
 			delay_ms = extcon->jd_vbus_backoff_ms;
@@ -1145,7 +1258,13 @@ apply:
 		}
 	}
 
-	/* Step 4: commit role/extcon state only after VBUS succeeded. */
+	/* Step 4: commit role/extcon state only after VBUS succeeded and the
+	 * arbitration snapshot is still current. */
+	if (role_changed &&
+	    atomic_read(&extcon->jd_arb_gen) != arb_gen) {
+		delay_ms = 0;
+		goto rearm;
+	}
 	if (role_changed) {
 		ret = jd_role_commit_state(extcon, new_dr);
 		if (ret) {
@@ -1185,6 +1304,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon = devm_kzalloc(&pdev->dev, sizeof(*extcon), GFP_KERNEL);
 	if (!extcon)
 		return -ENOMEM;
+	mutex_init(&extcon->jd_vbus_lock);
 
 	extcon->dev = dev;
 
@@ -1251,12 +1371,23 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon->jd_tcpc_unregistered = false;
 	extcon->jd_shutting_down = false;
 	INIT_DELAYED_WORK(&extcon->jd_work, jd_p10_detect);
+	atomic_set(&extcon->jd_arb_gen, 0);
+	INIT_WORK(&extcon->jd_vbus_stop_work, jd_p10_vbus_stop_work);
+	extcon->jd_vbus_wq = alloc_ordered_workqueue("jd_vbus_stop", 0);
+	if (!extcon->jd_vbus_wq) {
+		usb_role_switch_put(extcon->role_sw);
+		device_connection_remove(&extcon->dev_conn);
+		kfree(extcon->dev_conn.endpoint[0]);
+		return -ENOMEM;
+	}
 	extcon->id_gpiod = devm_gpiod_get_optional(dev, "id", GPIOD_IN);
 	if (IS_ERR(extcon->id_gpiod)) {
 		int gerr = PTR_ERR(extcon->id_gpiod);
 
 		extcon->id_gpiod = NULL;
 		if (gerr == -EPROBE_DEFER) {
+			destroy_workqueue(extcon->jd_vbus_wq);
+			extcon->jd_vbus_wq = NULL;
 			usb_role_switch_put(extcon->role_sw);
 			device_connection_remove(&extcon->dev_conn);
 			kfree(extcon->dev_conn.endpoint[0]);
@@ -1287,6 +1418,10 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 		dev_info(dev, "JD_USB TCPC unavailable; using MT6358 CHRDET fallback\n");
 #else
 	if (!extcon->tcpc_dev) {
+		if (extcon->jd_vbus_wq) {
+			destroy_workqueue(extcon->jd_vbus_wq);
+			extcon->jd_vbus_wq = NULL;
+		}
 		usb_role_switch_put(extcon->role_sw);
 		device_connection_remove(&extcon->dev_conn);
 		kfree(extcon->dev_conn.endpoint[0]);
@@ -1430,16 +1565,24 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 		extcon->jd_tcpc_unregistered = true;
 	}
 #endif
-	cancel_delayed_work_sync(&extcon->jd_work);
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
 #endif
 	WRITE_ONCE(jd_cable_present, false);
-	/* K209: force a real hardware OFF attempt, ignoring cached state. */
+	/* K213: force a real hardware OFF attempt before waiting on any role
+	 * teardown; try_on refuses to enable once jd_shutting_down is set. */
 	extcon->vbus_state = JD_VBUS_UNKNOWN;
 	ret = mtk_usb_extcon_set_vbus(extcon, false);
 	if (ret)
 		dev_warn(extcon->dev, "JD_USB cleanup vbus off: %d\n", ret);
+	if (extcon->jd_vbus_wq) {
+		cancel_work_sync(&extcon->jd_vbus_stop_work);
+		cancel_delayed_work_sync(&extcon->jd_work);
+		destroy_workqueue(extcon->jd_vbus_wq);
+		extcon->jd_vbus_wq = NULL;
+	} else {
+		cancel_delayed_work_sync(&extcon->jd_work);
+	}
 	ret = usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
 	if (ret)
 		dev_warn(extcon->dev, "JD_USB cleanup role none: %d\n", ret);

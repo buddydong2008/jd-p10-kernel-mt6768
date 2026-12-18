@@ -28,6 +28,7 @@ struct mtk_extcon_info {
 	unsigned int vbus_cur;
 	unsigned int id_irq;
 	int vbus_state; /* enum jd_vbus_state; UNKNOWN forces hardware call */
+	struct mutex jd_vbus_lock; /* serializes VBUS hardware transitions */
 	struct device_connection dev_conn;
 	struct power_supply *usb_psy;
 	struct notifier_block psy_nb;
@@ -46,6 +47,9 @@ struct mtk_extcon_info {
 	bool jd_tcpc_unregistered;
 	bool jd_shutting_down;
 	struct delayed_work jd_work;
+	struct workqueue_struct *jd_vbus_wq; /* dedicated urgent OFF worker */
+	struct work_struct jd_vbus_stop_work;
+	atomic_t jd_arb_gen; /* bumped on every arbitration input change */
 #endif
 #ifdef CONFIG_TCPC_CLASS
 	struct tcpc_device *tcpc_dev;
