@@ -39,6 +39,7 @@ struct mtk_extcon_info {
 	int jd_power_role; /* enum jd_power_role */
 	int jd_source_vbus_req; /* enum jd_vbus_request; never implies PR */
 	bool jd_vbus_fail;
+	unsigned int jd_vbus_fail_gen; /* generation that owns the latch */
 	unsigned int jd_vbus_backoff_ms;
 	unsigned long jd_vbus_retry_jiffies;
 	bool jd_role_unknown;
@@ -48,7 +49,7 @@ struct mtk_extcon_info {
 	bool jd_shutting_down;
 	struct delayed_work jd_work;
 	struct workqueue_struct *jd_vbus_wq; /* dedicated urgent OFF worker */
-	struct work_struct jd_vbus_stop_work;
+	struct delayed_work jd_vbus_stop_work; /* self-retrying urgent OFF */
 	atomic_t jd_arb_gen; /* bumped on every arbitration input change */
 #endif
 #ifdef CONFIG_TCPC_CLASS

@@ -3042,6 +3042,15 @@ static int hx_chk_flash_sts(void)
 #endif
 
 #if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+/* K217: set only when a notifier could NOT be detached. The notifier block
+ * may still be linked in the kernel list, so its owning ts and all resources
+ * reachable from the callback must not be freed, and re-init is refused until
+ * reboot. This is a fail-closed one-way latch (only reachable on a failed
+ * unregister; dynamic DRM registration is refused unless its unregister
+ * symbol was resolved first).
+ */
+static bool himax_fb_stale_notifier;
+
 static void himax_fb_register(struct work_struct *work)
 {
 	int ret = 0;
@@ -3055,14 +3064,23 @@ static void himax_fb_register(struct work_struct *work)
 	ret = fb_register_client(&ts->fb_notif);
 #elif defined(HX_CONFIG_DRM)
 #if defined(__HIMAX_MOD__)
+	/* K217: resolve BOTH symbols before registering. If the unregister
+	 * hook is unavailable, do not register at all so a notifier can never
+	 * become permanently un-detachable.
+	 */
 	hx_msm_drm_register_client =
 		(void *)kallsyms_lookup_name("msm_drm_register_client");
-	if (hx_msm_drm_register_client != NULL) {
+	hx_msm_drm_unregister_client =
+		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
+	if (hx_msm_drm_register_client != NULL &&
+	    hx_msm_drm_unregister_client != NULL) {
 		ts->fb_notif.notifier_call = drm_notifier_callback;
 		ret = hx_msm_drm_register_client(&ts->fb_notif);
 	} else {
 		ret = -ENODEV;
-		E("hx_msm_drm_register_client is NULL\n");
+		E("K217 DRM notifier symbols missing: register=%d unregister=%d; refusing registration\n",
+		  hx_msm_drm_register_client != NULL,
+		  hx_msm_drm_unregister_client != NULL);
 	}
 #else
 	ts->fb_notif.notifier_call = drm_notifier_callback;
@@ -3075,29 +3093,52 @@ static void himax_fb_register(struct work_struct *work)
 		ts->fb_notifier_registered = true;
 }
 
-/* K212: unregister only a notifier that was actually registered. */
-static void himax_fb_unregister(struct himax_ts_data *ts)
+/* K212/K217: unregister only a notifier that was actually registered.
+ * Returns 0 when the notifier is known to be detached (success, or -ENOENT
+ * meaning it was not on the chain). Returns negative and keeps
+ * fb_notifier_registered=true if detachment could not be confirmed; the
+ * caller must then keep the notifier-owned objects alive (fail-closed).
+ */
+static int himax_fb_unregister(struct himax_ts_data *ts)
 {
-	if (!ts->fb_notifier_registered)
-		return;
+	int ret = 0;
+
+	if (!ts || !ts->fb_notifier_registered)
+		return 0;
 #if defined(HX_CONFIG_FB)
-	if (fb_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering fb_notifier.\n");
+	ret = fb_unregister_client(&ts->fb_notif);
+	if (ret && ret != -ENOENT) {
+		E("K217 Error unregistering fb_notifier: %d; keeping registered flag\n",
+		  ret);
+		WRITE_ONCE(himax_fb_stale_notifier, true);
+		return ret;
+	}
 #elif defined(HX_CONFIG_DRM)
 #if defined(__HIMAX_MOD__)
-	hx_msm_drm_unregister_client =
-		(void *)kallsyms_lookup_name("msm_drm_unregister_client");
-	if (hx_msm_drm_unregister_client != NULL) {
-		if (hx_msm_drm_unregister_client(&ts->fb_notif))
-			E("Error occurred while unregistering drm_notifier.\n");
-	} else
-		E("hx_msm_drm_unregister_client is NULL\n");
+	if (hx_msm_drm_unregister_client == NULL) {
+		E("K217 hx_msm_drm_unregister_client is NULL; notifier remains registered\n");
+		WRITE_ONCE(himax_fb_stale_notifier, true);
+		return -ENODEV;
+	}
+	ret = hx_msm_drm_unregister_client(&ts->fb_notif);
+	if (ret && ret != -ENOENT) {
+		E("K217 Error unregistering drm_notifier: %d; keeping registered flag\n",
+		  ret);
+		WRITE_ONCE(himax_fb_stale_notifier, true);
+		return ret;
+	}
 #else
-	if (msm_drm_unregister_client(&ts->fb_notif))
-		E("Error occurred while unregistering drm_notifier.\n");
+	ret = msm_drm_unregister_client(&ts->fb_notif);
+	if (ret && ret != -ENOENT) {
+		E("K217 Error unregistering drm_notifier: %d; keeping registered flag\n",
+		  ret);
+		WRITE_ONCE(himax_fb_stale_notifier, true);
+		return ret;
+	}
 #endif
 #endif
 	ts->fb_notifier_registered = false;
+	return 0;
 }
 #endif
 
@@ -3117,6 +3158,16 @@ int himax_chip_common_init(void)
 	struct himax_i2c_platform_data *pdata;
 	struct himax_chip_entry *entry;
 
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	/* K217: a notifier that failed to detach may still live in the kernel
+	 * list and point into the previous ts. Never re-init (which would arm
+	 * ic_boot_done again) until the next reboot.
+	 */
+	if (READ_ONCE(himax_fb_stale_notifier)) {
+		E("K217 FB/DRM notifier from previous teardown is still registered; refusing init\n");
+		return -EBUSY;
+	}
+#endif
 	I("Prepare kernel fp\n");
 	kp_getname_kernel = (void *)kallsyms_lookup_name("getname_kernel");
 	if (!kp_getname_kernel) {
@@ -3421,7 +3472,8 @@ err_creat_proc_file_failed:
 	 */
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
-	himax_fb_unregister(ts);
+	if (himax_fb_unregister(ts))
+		E("K217 failed-probe notifier unregister failed; sticky fail-closed set\n");
 err_get_intr_bit_failed:
 #endif
 err_input_register_device_failed:
@@ -3499,7 +3551,19 @@ void himax_chip_common_deinit(void)
 #if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
 	cancel_delayed_work_sync(&ts->work_att);
 	destroy_workqueue(ts->himax_att_wq);
-	himax_fb_unregister(ts);
+	if (himax_fb_unregister(ts)) {
+		/* K217 fail-closed: the notifier may still be linked and point
+		 * into ts. ic_boot_done is already false (callback returns
+		 * NOTIFY_DONE), but the notifier block itself must stay alive.
+		 * Stop the IRQ producer, then intentionally leak ts, its inputs,
+		 * proc/report entries and power state; re-init is refused by
+		 * himax_fb_stale_notifier. Never free a node still in the
+		 * notifier chain.
+		 */
+		E("K217 notifier unregister failed; leaking ts and skipping resource free to avoid UAF\n");
+		himax_ts_unregister_interrupt();
+		return;
+	}
 #endif
 
 	himax_ts_unregister_interrupt();
