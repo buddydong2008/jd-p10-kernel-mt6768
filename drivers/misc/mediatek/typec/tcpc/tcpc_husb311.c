@@ -905,9 +905,6 @@ static int husb311_set_cc(struct tcpc_device *tcpc, int pull)
 
 	HUSB311_INFO("pull = 0x%02X\n", pull);
 	pull = TYPEC_CC_PULL_GET_RES(pull);
-	if (pull != TYPEC_CC_RP && pull != TYPEC_CC_RD &&
-	    pull != TYPEC_CC_OPEN && pull != TYPEC_CC_DRP)
-		return -EOPNOTSUPP;
 	if (pull == TYPEC_CC_DRP) {
 		data = TCPC_V10_REG_ROLE_CTRL_RES_SET(1, rp_lvl,
 					      TYPEC_CC_RD, TYPEC_CC_RD);
@@ -923,7 +920,20 @@ static int husb311_set_cc(struct tcpc_device *tcpc, int pull)
 		return husb311_i2c_write8(tcpc, TCPC_V10_REG_COMMAND,
 					  TCPM_CMD_LOOK_CONNECTION);
 	}
+#ifdef CONFIG_USB_POWER_DELIVERY
+	/* K228: OEM 08a05434 writes RXDZEN/RXDZSEL via init_cc_params(SNK_DFT)
+	 * before ROLE_CTRL while a PR_SWAP is pending. */
+	if (pull == TYPEC_CC_RD && tcpc->pd_wait_pr_swap_complete)
+		husb311h_init_cc_params(tcpc, TYPEC_CC_VOLT_SNK_DFT);
+#endif
 	pull1 = pull2 = pull;
+	/* K228: OEM 08a05414 leaves the inactive CC OPEN while attached source. */
+	if (pull == TYPEC_CC_RP && tcpc->typec_is_attached_src) {
+		if (tcpc->typec_polarity)
+			pull1 = TYPEC_CC_OPEN;
+		else
+			pull2 = TYPEC_CC_OPEN;
+	}
 	data = TCPC_V10_REG_ROLE_CTRL_RES_SET(0, rp_lvl, pull1, pull2);
 	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, data);
 	return ret;
