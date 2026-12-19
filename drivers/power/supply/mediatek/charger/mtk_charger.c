@@ -1701,12 +1701,24 @@ static int mtk_charger_plug_in(struct charger_manager *info,
 	memset(&pinfo->sc.data, 0, sizeof(struct scd_cmd_param_t_1));
 	pinfo->sc.disable_in_this_plug = false;
 	wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_PLUG_IN, 0);
-	tmp = charger_dev_set_input_current(info->chg1_dev,
-				info->chg1_data.input_current_limit);
-	if (tmp < 0) {
-		chr_err("%s: set_input_current failed ret=%d\n", __func__, tmp);
-		if (!ret)
-			ret = tmp;
+	/* K225: chg1_data.input_current_limit is 0 until the charging algorithm's
+	 * first swchg_select_charging_current_limit() runs. K223's SGM setter
+	 * rejects values below 100 mA with -EINVAL, so programming the unset
+	 * placeholder here aborted mtk_charger_plug_in() and rolled back charge.
+	 * Only program a usable limit now; the algorithm still installs and
+	 * flushes the real limit during swchg_turn_on_charging().
+	 */
+	if (info->chg1_data.input_current_limit >= 100000) {
+		tmp = charger_dev_set_input_current(info->chg1_dev,
+					info->chg1_data.input_current_limit);
+		if (tmp < 0) {
+			chr_err("%s: set_input_current failed ret=%d\n", __func__, tmp);
+			if (!ret)
+				ret = tmp;
+		}
+	} else {
+		chr_err("JD_K225: skip unset input_current_limit=%d; algorithm sets it later\n",
+			info->chg1_data.input_current_limit);
 	}
 	tmp = charger_dev_plug_in(info->chg1_dev);
 	if (tmp < 0 && tmp != -ENOTSUPP && tmp != -EOPNOTSUPP) {
