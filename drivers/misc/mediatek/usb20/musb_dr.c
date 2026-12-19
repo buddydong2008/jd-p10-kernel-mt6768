@@ -408,9 +408,6 @@ static ssize_t cmode_store(struct device *dev,
 	if (kstrtoint(buf, 10, &mode))
 		return -EINVAL;
 
-	if (jd_p10_device_only() && mode == MUSB_DR_OPERATION_HOST)
-		return -EOPNOTSUPP;
-
 	dev_info(dev, "store cmode %d op_mode %d\n", mode, otg_sx->op_mode);
 
 	if (otg_sx->op_mode != mode) {
