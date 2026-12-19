@@ -421,6 +421,8 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	int i, ret, reg08 = -1, reg0e = -1, vbus = -1;
 	int rounds = 0;
 	unsigned int skipped = 0;
+	bool hiz_restore = false;
+	int reg00, type = -1;
 
 	/* K221: serialize detection and keep the IRQ thread from consuming
 	 * REG0E while this loop owns the latch. OEM sgm4154x_irq_handler_thread
@@ -443,6 +445,28 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	 * Without it REG0E DPDM_STAT bit7 never asserts on JD_P10.
 	 */
 	Charger_Detect_Init();
+	/* K226: K216's probe disable sets EN_HIZ=1 and CHG_CONFIG=0. With
+	 * EN_HIZ set, SGM4154x status/DPDM registers read back as zero
+	 * (K225 dmesg: reg08=00 reg0a=00 reg0e=00 for all 11 rounds), so
+	 * detection fell through to the default DCP bucket. Temporarily
+	 * leave Hi-Z for the detection loop only; CHG_CONFIG stays 0, so
+	 * charging remains disabled until mtk_charger_plug_in(), and the
+	 * original EN_HIZ setting is restored before returning.
+	 */
+	reg00 = sgm_read(sgm, SGM_IIN);
+	if (reg00 < 0) {
+		ret = reg00;
+		goto out;
+	}
+	if (reg00 & BIT(7)) {
+		ret = sgm_update_bits(sgm, SGM_IIN, BIT(7), 0);
+		if (ret)
+			goto out;
+		hiz_restore = true;
+		pr_info("JD_K226 exit_hiz reg00=%02x\n", reg00);
+	} else {
+		pr_info("JD_K226 hiz_already_clear reg00=%02x\n", reg00);
+	}
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0);
 	if (ret)
 		goto out;
@@ -474,9 +498,24 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 		if ((reg0e & 0x80) && (vbus & SGM_VBUS_GD))
 			break;
 	}
-	ret = sgm_source(reg08);
-	WRITE_ONCE(sgm->ext_type, ret);
+	if (reg08 >= 0)
+		type = sgm_source(reg08);
 out:
+	if (hiz_restore) {
+		int hret = sgm_update_bits(sgm, SGM_IIN, BIT(7), BIT(7));
+		if (hret) {
+			dev_err(&sgm->client->dev,
+				"K226 failed to restore EN_HIZ: %d\n", hret);
+			if (ret >= 0)
+				ret = hret;
+		} else {
+			pr_info("JD_K226 restore_hiz ok\n");
+		}
+	}
+	if (ret >= 0 && type >= 0) {
+		WRITE_ONCE(sgm->ext_type, type);
+		ret = type;
+	}
 	Charger_Detect_Release();
 	mutex_lock(&sgm->io_lock);
 	WRITE_ONCE(sgm->dpdm_active, false);
