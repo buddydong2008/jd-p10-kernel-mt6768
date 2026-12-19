@@ -28,6 +28,7 @@
 #include <linux/time.h>
 #include <linux/uaccess.h>
 #include <linux/reboot.h>
+#include <linux/atomic.h>
 
 #include <mt-plat/v1/mtk_battery.h>
 #include <mt-plat/upmu_common.h>
@@ -101,36 +102,53 @@ static int chrdet_inform_psy_changed(enum charger_type chg_type,
 #include <linux/jd_p10_cable.h>
 
 /*
- * K222: BC1.2 USB-ready gate, called by SGM4154x immediately before a
- * real attach-triggered DPDM detection (not from the USB_TYPE getter or
- * any uevent path). There is deliberately no one-shot latch: every
- * detection invocation performs the bounded wait, so a detach/retry
- * cannot consume or inherit a stale "first connect" flag. The 200 ms
- * settle delay precedes the boot_mode check and runs in every mode,
- * matching OEM hw_charging_get_charger_type @0xffffff8008628bf8.
+ * K223: OEM hw_charging_get_charger_type @0xffffff8008628bf8 gates the
+ * USB-ready poll on one global flag set by pmic_chrdet_init
+ * @0xffffff8009525d38 (strb w9,[x8,#3744]; 0x9a86ea0) after the "charger"
+ * supply and primary_chg exist. The first non-recovery detection consumes
+ * it; recovery skips the block without clearing it. States:
+ * 0 = disarmed, 1 = armed, 2 = consumed.
  */
+static atomic_t jd_bc11_gate_state = ATOMIC_INIT(0);
+
+static void jd_p10_bc11_gate_arm(void)
+{
+	int old = atomic_cmpxchg(&jd_bc11_gate_state, 0, 1);
+
+	pr_info("JD_K223 gate arm old=%d state=%d\n", old,
+		atomic_read(&jd_bc11_gate_state));
+}
+
 void jd_p10_bc11_ready_gate(void)
 {
 	int boot_mode;
 	int timeout = 200;
+	bool wait_usb = false;
 
 	boot_mode = get_boot_mode();
-	pr_info("JD_K222 bc11 ready gate boot_mode = %d\n", boot_mode);
+	pr_info("JD_K223 bc11 ready gate boot_mode = %d state=%d\n",
+		boot_mode, atomic_read(&jd_bc11_gate_state));
 	msleep(200);
-	if (boot_mode != RECOVERY_BOOT) {
-		if (is_usb_rdy()) {
-			pr_info("JD_K222 CDP, pass\n");
-		} else {
-			while (!is_usb_rdy() && timeout > 0) {
-				msleep(100);
-				timeout--;
-			}
-			if (timeout == 0)
-				pr_info("JD_K222 CDP, timeout\n");
-			else
-				pr_info("JD_K222 CDP, free\n");
-		}
+	if (boot_mode == RECOVERY_BOOT)
+		return;
+	if (atomic_cmpxchg(&jd_bc11_gate_state, 1, 2) == 1)
+		wait_usb = true;
+	if (!wait_usb) {
+		pr_info("JD_K223 CDP, skip (one-shot consumed)\n");
+		return;
 	}
+	if (is_usb_rdy()) {
+		pr_info("JD_K223 CDP, pass\n");
+		return;
+	}
+	while (!is_usb_rdy() && timeout > 0) {
+		msleep(100);
+		timeout--;
+	}
+	if (timeout == 0)
+		pr_info("JD_K223 CDP, timeout\n");
+	else
+		pr_info("JD_K223 CDP, free\n");
 }
 
 /* Sleepable. Preserve errors for the manager, never for the legacy enum. */
@@ -297,8 +315,29 @@ static int __init pmic_chrdet_init(void)
 	 * K106 or the bench TCPC owns USB. The MTK supply can disappear
 	 * on TCPC defer, and writing CHARGE_TYPE also controls MUSB.
 	 * Query via the SGM supply instead of installing a second producer.
+	 * K223: mirror OEM pmic_chrdet_init @0xffffff8009525cd0: arm the
+	 * one-shot BC1.2 USB-ready gate only when both the "charger" supply
+	 * and primary_chg are present (OEM stores them at 0x9a86eb0/0x9a86ea8
+	 * and sets 0x9a86ea0 = 1). Passive mode still publishes no supply.
 	 */
-	pr_info("JD P10 P0: passive charger detection, no PMIC USB publisher\n");
+	{
+		struct charger_device *primary;
+		bool have_charger, have_primary;
+
+		pr_info("JD P10 P0: passive charger detection, no PMIC USB publisher\n");
+		chrdet_psy = power_supply_get_by_name("charger");
+		primary = get_charger_by_name("primary_chg");
+		have_charger = chrdet_psy != NULL;
+		have_primary = primary != NULL;
+		pr_info("JD_K223 pmic_chrdet_init charger=%d primary=%d\n",
+			have_charger, have_primary);
+		if (primary)
+			put_device(&primary->dev);
+#ifdef CONFIG_JD_P10_USB_CHRDET
+		if (have_charger && have_primary)
+			jd_p10_bc11_gate_arm();
+#endif
+	}
 	return 0;
 #endif
 	mutex_init(&chrdet_lock);
