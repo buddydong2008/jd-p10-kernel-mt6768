@@ -402,12 +402,13 @@ static void husb311_init_vbus_cal(struct tcpc_device *tcpc)
 	s8 cal;
 	int raw;
 	int ret;
+	int unlock_ret, lock_ret, rb, rb2;
 
-	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
+	unlock_ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
 				  sizeof(en_test_mode), en_test_mode);
-	if (ret < 0)
+	if (unlock_ret < 0)
 		dev_notice(chip->dev,
-			   "JD_K235 vbus_cal unlock fail ret=%d\n", ret);
+			   "JD_K235 vbus_cal unlock fail ret=%d\n", unlock_ret);
 
 	raw = husb311_reg_read(chip->client, HUSB311H_REG_EFUSE5);
 	if (raw < 0) {
@@ -431,15 +432,19 @@ static void husb311_init_vbus_cal(struct tcpc_device *tcpc)
 			   "JD_K235 vbus_cal write fail ret=%d\n", ret);
 		goto out;
 	}
-	pr_info("JD_K235 vbus_cal raw=0x%02x cal=%d out=0x%02x\n",
-		raw, cal, data);
+	rb = husb311_reg_read(chip->client, HUSB311H_REG_EFUSE5);
+	pr_info("JD_K236 vbus_cal raw=0x%02x cal=%d out=0x%02x rb=0x%02x rb_rc=%d unlock_ret=%d\n",
+		raw, cal, data, rb & 0xff, rb, unlock_ret);
 
 out:
-	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
+	lock_ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
 				  sizeof(dis_test_mode), dis_test_mode);
-	if (ret < 0)
+	if (lock_ret < 0)
 		dev_notice(chip->dev,
-			   "JD_K235 vbus_cal lock fail ret=%d\n", ret);
+			   "JD_K235 vbus_cal lock fail ret=%d\n", lock_ret);
+	rb2 = husb311_reg_read(chip->client, HUSB311H_REG_EFUSE5);
+	pr_info("JD_K236 vbus_cal locked_rb=0x%02x rc=%d lock_ret=%d\n",
+		rb2 & 0xff, rb2, lock_ret);
 }
 
 static int husb311_init_alert_mask(struct tcpc_device *tcpc)
@@ -766,6 +771,10 @@ static int husb311_tcpc_init(struct tcpc_device *tcpc, bool sw_reset)
 	if (ret < 0)
 		return ret;
 	usleep_range(1000, 2000);
+	{
+		int rb3 = husb311_i2c_read8(tcpc, HUSB311H_REG_EFUSE5);
+		pr_info("JD_K236 vbus_cal idle_rb=0x%02x rc=%d\n", rb3 & 0xff, rb3);
+	}
 	pr_info("HUSB311 sink init complete flags=%#x\n", tcpc->tcpc_flags);
 	return 0;
 }
