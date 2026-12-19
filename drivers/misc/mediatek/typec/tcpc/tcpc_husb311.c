@@ -388,7 +388,59 @@ static inline int husb311_software_reset(struct tcpc_device *tcpc)
 	return 0;
 }
 
-/* Bench builds leave factory trim and test mode untouched. */
+/*
+ * Hynetek HUSB311 driver 2.0.5_G workaround, matching OEM 08a04d54-08a04e70:
+ * lower the VBUS-present threshold by 60 mV (2 LSBs of EFUSE5 VBUS_CAL).
+ * Errors are logged and non-fatal; test mode is always re-locked.
+ */
+static void husb311_init_vbus_cal(struct tcpc_device *tcpc)
+{
+	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
+	const u8 en_test_mode[] = { 0x86, 0x62 };
+	const u8 dis_test_mode[] = { 0x00, 0x00 };
+	u8 data;
+	s8 cal;
+	int raw;
+	int ret;
+
+	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
+				  sizeof(en_test_mode), en_test_mode);
+	if (ret < 0)
+		dev_notice(chip->dev,
+			   "JD_K235 vbus_cal unlock fail ret=%d\n", ret);
+
+	raw = husb311_reg_read(chip->client, HUSB311H_REG_EFUSE5);
+	if (raw < 0) {
+		dev_notice(chip->dev,
+			   "JD_K235 vbus_cal read fail ret=%d\n", raw);
+		goto out;
+	}
+
+	data = (raw & HUSB311H_REG_M_VBUS_CAL) >>
+		HUSB311H_REG_S_VBUS_CAL;
+	cal = (data & BIT(2)) ? (s8)(data | GENMASK(7, 3)) : (s8)data;
+	cal -= 2;
+	if (cal < HUSB311H_REG_MIN_VBUS_CAL)
+		cal = HUSB311H_REG_MIN_VBUS_CAL;
+	data = ((u8)cal << HUSB311H_REG_S_VBUS_CAL) |
+		((u8)raw & GENMASK(4, 0));
+
+	ret = husb311_reg_write(chip->client, HUSB311H_REG_EFUSE5, data);
+	if (ret < 0) {
+		dev_notice(chip->dev,
+			   "JD_K235 vbus_cal write fail ret=%d\n", ret);
+		goto out;
+	}
+	pr_info("JD_K235 vbus_cal raw=0x%02x cal=%d out=0x%02x\n",
+		raw, cal, data);
+
+out:
+	ret = husb311_block_write(chip->client, HUSB311H_REG_UNLOCK_PW_2,
+				  sizeof(dis_test_mode), dis_test_mode);
+	if (ret < 0)
+		dev_notice(chip->dev,
+			   "JD_K235 vbus_cal lock fail ret=%d\n", ret);
+}
 
 static int husb311_init_alert_mask(struct tcpc_device *tcpc)
 {
@@ -697,6 +749,7 @@ static int husb311_tcpc_init(struct tcpc_device *tcpc, bool sw_reset)
 	ret = husb311_alert_status_clear(tcpc, 0xffffffff);
 	if (ret < 0)
 		return ret;
+	husb311_init_vbus_cal(tcpc);
 	ret = husb311_init_power_status_mask(tcpc);
 	if (ret < 0)
 		return ret;
