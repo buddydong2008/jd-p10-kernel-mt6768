@@ -70,6 +70,10 @@ struct sgm4154x {
 	u8 seen;
 	/* Last DPDM classification; CHARGER_UNKNOWN (0) until detect completes. */
 	int ext_type;
+	/* K221: detect loop owns REG0E; IRQ capture is deferred while active. */
+	bool dpdm_active;
+	unsigned int dpdm_irq_skipped;
+	struct mutex dpdm_lock;
 	struct wakeup_source *otg_ws;
 };
 
@@ -211,10 +215,32 @@ static int sgm_read(struct sgm4154x *sgm, u8 reg)
  * REG09 and REG0E are latched. Capture the history before acknowledging
  * the current condition. Do not consume them again on sysfs/PSY reads.
  * Negative values are I/O errors, never evidence of an absent fault.
+ *
+ * K221: while DPDM detection is running the detect loop owns REG0E, so the
+ * IRQ thread must not sample the latches (OEM IRQ thread only queues work).
+ * Skipped IRQs are counted and recorded with -EINPROGRESS sentinels.
+ * Returns true when the latch registers were actually sampled.
  */
-static void sgm_capture(struct sgm4154x *sgm, bool irq)
+static bool sgm_capture(struct sgm4154x *sgm, bool irq)
 {
+	bool captured = false;
+
 	mutex_lock(&sgm->io_lock);
+	if (READ_ONCE(sgm->dpdm_active)) {
+		if (irq) {
+			struct sgm_irq_row *row;
+
+			sgm->irq_count++;
+			sgm->dpdm_irq_skipped++;
+			row = &sgm->rows[sgm->handled++ % SGM_IRQ_ROWS];
+			row->ns = ktime_get_boottime_ns();
+			row->irq = sgm->irq_count;
+			row->history = -EINPROGRESS;
+			row->live = -EINPROGRESS;
+			row->detection = -EINPROGRESS;
+		}
+		goto out;
+	}
 	if (!irq && sgm->irq_count)
 		goto out;
 	if (irq)
@@ -238,8 +264,10 @@ static void sgm_capture(struct sgm4154x *sgm, bool irq)
 		dev_info_ratelimited(&sgm->client->dev,
 			"irq=%u fault_history=%d fault_live=%d detect=%d\n",
 			sgm->irq_count, sgm->history, sgm->live, sgm->detection);
+	captured = true;
 out:
 	mutex_unlock(&sgm->io_lock);
+	return captured;
 }
 
 static int sgm_enabled(struct charger_device *chg, bool *en)
@@ -389,6 +417,20 @@ out:
 static int sgm_dpdm_detect(struct sgm4154x *sgm)
 {
 	int i, ret, reg08 = -1, reg0e = -1, vbus = -1;
+	int rounds = 0;
+	unsigned int skipped = 0;
+
+	/* K221: serialize detection and keep the IRQ thread from consuming
+	 * REG0E while this loop owns the latch. OEM sgm4154x_irq_handler_thread
+	 * @0xffffff8008bef120 only queues delayed work and never reads REG0E,
+	 * so its detect loop exits on DPDM_STAT bit7 at round 1 or 2. Our
+	 * immediate sgm_capture() consumed bit7 every round (K188 logs).
+	 */
+	mutex_lock(&sgm->dpdm_lock);
+	mutex_lock(&sgm->io_lock);
+	sgm->dpdm_irq_skipped = 0;
+	WRITE_ONCE(sgm->dpdm_active, true);
+	mutex_unlock(&sgm->io_lock);
 
 	/* K188: OEM brackets DPDM detection with Charger_Detect_Init/Release
 	 * (sets USB PHY RG_USB20_BC11_SW_EN while SGM4154x runs BC1.2 DPDM).
@@ -419,6 +461,7 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 			ret = vbus;
 			goto out;
 		}
+		rounds = i + 1;
 		dev_info(&sgm->client->dev,
 			 "K188 sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg0e=%02x reg08=%02x vbus=%02x\n",
 			 i + 1, 1, !!(reg0e & 0x80), reg0e, reg08, vbus);
@@ -429,6 +472,19 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	WRITE_ONCE(sgm->ext_type, ret);
 out:
 	Charger_Detect_Release();
+	mutex_lock(&sgm->io_lock);
+	WRITE_ONCE(sgm->dpdm_active, false);
+	skipped = sgm->dpdm_irq_skipped;
+	mutex_unlock(&sgm->io_lock);
+	if (ret < 0)
+		dev_warn(&sgm->client->dev,
+			 "K221 dpdm failed ret=%d rounds=%d irq_skipped=%u\n",
+			 ret, rounds, skipped);
+	else
+		dev_info(&sgm->client->dev,
+			 "K221 dpdm result=%d rounds=%d irq_skipped=%u\n",
+			 ret, rounds, skipped);
+	mutex_unlock(&sgm->dpdm_lock);
 	return ret;
 }
 
@@ -1061,7 +1117,9 @@ static ssize_t p0_history_show(struct device *dev,
 }
 static DEVICE_ATTR(p0_history, 0400, p0_history_show, NULL);
 
-/* End of latch reads, IRQ number, REG09 twice and REG0E. Signed decimal. */
+/* End of latch reads, IRQ number, REG09 twice and REG0E. Signed decimal.
+ * K221: DPDM-active IRQ rows use -EINPROGRESS sentinels (capture deferred).
+ */
 static ssize_t p0_irqs_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
@@ -1158,8 +1216,8 @@ static irqreturn_t sgm_irq(int irq, void *data)
 	sgm->irq_count++;
 	return IRQ_HANDLED;
 #else
-	sgm_capture(sgm, true);
-	power_supply_changed(sgm->psy);
+	if (sgm_capture(sgm, true))
+		power_supply_changed(sgm->psy);
 	return IRQ_HANDLED;
 #endif
 }
@@ -1224,6 +1282,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return -ENOMEM;
 	sgm->client = client;
 	mutex_init(&sgm->io_lock);
+	mutex_init(&sgm->dpdm_lock);
 	sgm->otg_ws = wakeup_source_register(NULL, "sgm415xx_otg_wakelock");
 	if (!sgm->otg_ws)
 		return -ENOMEM;
