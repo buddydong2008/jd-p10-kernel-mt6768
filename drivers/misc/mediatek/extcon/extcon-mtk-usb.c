@@ -1022,7 +1022,7 @@ static void jd_p10_detect(struct work_struct *work)
 			     jd_work);
 	unsigned int present = 0, delay_ms = 250, new_dr = DUAL_PROP_DR_NONE;
 	bool want_vbus = false;
-	bool role_changed, vbus_was_on;
+	bool role_changed, vbus_was_on, vbus_tried = false;
 	unsigned int arb_gen;
 	enum usb_role role;
 	int ret = 0;
@@ -1298,9 +1298,15 @@ apply:
 	/* Step 3: enable VBUS only after the role switch succeeded. On
 	 * failure latch + roll back to NONE and force the stop path. */
 	if (want_vbus && extcon->vbus_state != JD_VBUS_ON) {
+		vbus_tried = true;
 		ret = jd_vbus_try_on(extcon, arb_gen);
 		if (ret) {
 			if (ret == -EAGAIN) {
+				if (role_changed) {
+					dev_warn_ratelimited(extcon->dev,
+						"JD_K231 superseded during role switch; rolling back VBUS/role\n");
+					jd_p10_fail_safe(extcon, "role-superseded", arb_gen);
+				}
 				delay_ms = 0;
 				goto rearm;
 			}
@@ -1319,6 +1325,12 @@ apply:
 	 * when no role change is pending, so a late transaction can never
 	 * commit stale state or clear a newer failure latch. */
 	if (atomic_read(&extcon->jd_arb_gen) != arb_gen) {
+		if (role_changed || vbus_tried) {
+			dev_warn_ratelimited(extcon->dev,
+				"JD_K231 pre-commit race (role=%d vbus_tried=%d); rolling back VBUS/role\n",
+				role_changed, vbus_tried);
+			jd_p10_fail_safe(extcon, "precommit-race", arb_gen);
+		}
 		delay_ms = 0;
 		goto rearm;
 	}
