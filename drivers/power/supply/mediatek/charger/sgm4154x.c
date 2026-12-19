@@ -1323,12 +1323,13 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 #endif
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
+	/* K220: do not consume the OEM BC1.2 ready gate from the probe log. */
 	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K194 chg_diag=%d\n",
-		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type(),
+		 part, sgm_props.alias_name, irq, READ_ONCE(sgm->ext_type),
 		 IS_ENABLED(CONFIG_JD_P10_CHG_DIAG));
 #else
 	dev_info(dev, "P0 read-only REG0B=%02x primary_chg [%s] irq=%d type=%d\n",
-		 part, sgm_props.alias_name, irq, hw_charging_get_charger_type());
+		 part, sgm_props.alias_name, irq, READ_ONCE(sgm->ext_type));
 #endif
 	power_supply_changed(sgm->psy);
 	return 0;
