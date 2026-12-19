@@ -265,6 +265,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 {
 	struct mt_usb_glue *glue = dev_get_drvdata(dev);
 	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
+	struct musb *musb = glue->mtk_musb;
 	bool id_event, vbus_event;
 	static bool first_init = true;
 
@@ -272,9 +273,17 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	dev_info(dev, "role_sx_set role %d, latest_role: %d\n",
 		role, otg_sx->latest_role);
 
-	/* Avoid transit from HOST -> DEV with NONE state */
-	if ((role == USB_ROLE_DEVICE && otg_sx->latest_role == USB_ROLE_HOST) ||
-		(role == USB_ROLE_HOST && otg_sx->latest_role == USB_ROLE_DEVICE)) {
+	/* Avoid transit from HOST -> DEV with NONE state.
+	 * K240: cmode_store restores the saved latest_role after its forced switch,
+	 * so latest_role can be stale (DEVICE) while the controller is actually in
+	 * HOST mode.  Also consult musb->is_host, otherwise the NONE transit is
+	 * skipped, VBUS_VALID queues connection work while is_host is still true
+	 * (dropped by do_connection_work), the host-disconnect work clears is_host,
+	 * and phy_power_off leaves the gadget permanently disconnected.
+	 */
+	if ((role == USB_ROLE_DEVICE &&
+	     (otg_sx->latest_role == USB_ROLE_HOST || musb->is_host)) ||
+	    (role == USB_ROLE_HOST && otg_sx->latest_role == USB_ROLE_DEVICE)) {
 		DBG(0, "force USB_ROLE_NONE transit state.\n");
 		mt_usb_role_sx_set(dev, USB_ROLE_NONE);
 	}
