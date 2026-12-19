@@ -1901,7 +1901,30 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type,
 	 * NONSTANDARD_CHARGER (BC1.2 0xa0) must plug in and enable charging.
 	 */
 	if (!jd_p10_class_valid(cable, type)) {
+		/* K230: OEM mtk_is_charger_on() treats UNKNOWN after a valid
+		 * classification as removal and calls plug_out(). Mirror that
+		 * teardown so an invalid/lost classification cannot leave a live
+		 * session flag, START/STOP notifier state, or algorithm state.
+		 * If hardware off cannot be confirmed, keep the session and defer
+		 * STOP/plug_out to a later poll (same rule as the unplug path).
+		 */
+		ret = jd_p10_apply_charging(info, false);
+		if (ret < 0) {
+			info->charger_thread_polling = true;
+			chr_err("JD_K230: invalid class disable pending ret=%d type=%d session=%d, defer STOP/plug_out\n",
+				ret, type, info->jd_session);
+			return false;
+		}
+		if (info->jd_session) {
+			charger_manager_notifier(info,
+						 CHARGER_NOTIFY_STOP_CHARGING);
+			mtk_charger_plug_out(info);
+		}
+		info->jd_session = false;
+		info->jd_charging_notified = false;
 		info->chr_type = CHARGER_UNKNOWN;
+		chr_err("JD_K230: invalid class type=%d; charging off and session cleared\n",
+			type);
 		return false;
 	}
 	if (!info->jd_session) {
