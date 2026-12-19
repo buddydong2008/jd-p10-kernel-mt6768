@@ -18,8 +18,10 @@
 extern void Charger_Detect_Init(void);
 extern void Charger_Detect_Release(void);
 
-/* Built in together with the MT6358 dummy detector on this board. */
-extern int hw_charging_get_charger_type(void);
+#ifdef CONFIG_JD_P10_USB_CHRDET
+/* K222: BC1.2 ready gate lives in pmic_dummy_chr_type_det.c. */
+extern void jd_p10_bc11_ready_gate(void);
+#endif
 
 #define SGM_IIN		0x00
 #define SGM_CTRL	0x01
@@ -427,6 +429,10 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	 * immediate sgm_capture() consumed bit7 every round (K188 logs).
 	 */
 	mutex_lock(&sgm->dpdm_lock);
+#ifdef CONFIG_JD_P10_USB_CHRDET
+	/* K222: gate the real BC1.2 detection, not the USB_TYPE getter. */
+	jd_p10_bc11_ready_gate();
+#endif
 	mutex_lock(&sgm->io_lock);
 	sgm->dpdm_irq_skipped = 0;
 	WRITE_ONCE(sgm->dpdm_active, true);
@@ -494,7 +500,12 @@ static int sgm_enable_chg_type_det(struct charger_device *chg, bool en)
 	int ret;
 
 	if (!en) {
+		/* K222: serialize with an in-flight gate/DPDM detection so a detach
+		 * cannot be overwritten by the completing detection.
+		 */
+		mutex_lock(&sgm->dpdm_lock);
 		WRITE_ONCE(sgm->ext_type, CHARGER_UNKNOWN);
+		mutex_unlock(&sgm->dpdm_lock);
 		pr_info("JD_K142F detach ext_type=UNKNOWN\n");
 		return 0;
 	}
@@ -899,8 +910,8 @@ static int sgm_get_property(struct power_supply *psy,
 		val->strval = sgm_props.alias_name;
 		return 0;
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		/* Exercise the PMIC -> primary_chg -> get_ext_chgtyp path. */
-		val->intval = sgm_usb_type(hw_charging_get_charger_type());
+		/* K222: cached classification only; never sleeps or consumes a gate. */
+		val->intval = sgm_usb_type(READ_ONCE(sgm->ext_type));
 		return 0;
 	case POWER_SUPPLY_PROP_PRESENT:
 		reg = sgm_read(sgm, SGM_VBUS);
@@ -1330,11 +1341,11 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = sgm_charge_init(sgm);
 	if (ret)
 		return ret;
-	ret = sgm_dpdm_detect(sgm);
-	if (ret < 0)
-		dev_warn(dev, "probe chg_type_det failed: %d\n", ret);
-	else
-		dev_info(dev, "probe chg_type_det type=%d\n", ret);
+	/* K222: leave ext_type UNKNOWN until a real Type-C attach invokes
+	 * sgm_enable_chg_type_det(true). No probe-time DPDM before USB-ready and
+	 * primary_chg registration (OEM twrp-dmesg has one detect at 6.98s,
+	 * after set_usb_rdy at 6.895s).
+	 */
 #endif
 	sgm_capture(sgm, false);
 	i2c_set_clientdata(client, sgm);
@@ -1382,7 +1393,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 #endif
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	/* K220: do not consume the OEM BC1.2 ready gate from the probe log. */
+	/* K222: cached ext_type; probe log never sleeps or consumes a gate. */
 	dev_info(dev, "P0 active REG0B=%02x primary_chg [%s] irq=%d type=%d K194 chg_diag=%d\n",
 		 part, sgm_props.alias_name, irq, READ_ONCE(sgm->ext_type),
 		 IS_ENABLED(CONFIG_JD_P10_CHG_DIAG));

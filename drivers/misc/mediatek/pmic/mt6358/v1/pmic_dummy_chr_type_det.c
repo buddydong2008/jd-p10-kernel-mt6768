@@ -100,41 +100,37 @@ static int chrdet_inform_psy_changed(enum charger_type chg_type,
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
 #include <linux/jd_p10_cable.h>
 
-static bool jd_bc11_wait_first = true;
-
 /*
- * K220: mirror OEM hw_charging_get_charger_type @0xffffff8008628bf8
- * BC1.2 USB-ready gate. OEM runs it once on the first detection
- * (first_connect set by pmic_chrdet_init) after a 200 ms settle delay:
- *   - RECOVERY_BOOT (2) bypasses the wait;
- *   - otherwise wait until is_usb_rdy() up to 200 x 100 ms.
- * Keep the gate on the getter path, not in the SGM probe log.
+ * K222: BC1.2 USB-ready gate, called by SGM4154x immediately before a
+ * real attach-triggered DPDM detection (not from the USB_TYPE getter or
+ * any uevent path). There is deliberately no one-shot latch: every
+ * detection invocation performs the bounded wait, so a detach/retry
+ * cannot consume or inherit a stale "first connect" flag. The 200 ms
+ * settle delay precedes the boot_mode check and runs in every mode,
+ * matching OEM hw_charging_get_charger_type @0xffffff8008628bf8.
  */
-static void jd_bc11_ready_gate(void)
+void jd_p10_bc11_ready_gate(void)
 {
 	int boot_mode;
 	int timeout = 200;
 
-	if (!jd_bc11_wait_first)
-		return;
 	boot_mode = get_boot_mode();
-	pr_info("JD_K220 hw_bc11_init boot_mode = %d\n", boot_mode);
+	pr_info("JD_K222 bc11 ready gate boot_mode = %d\n", boot_mode);
 	msleep(200);
 	if (boot_mode != RECOVERY_BOOT) {
 		if (is_usb_rdy()) {
-			pr_info("JD_K220 CDP, pass\n");
+			pr_info("JD_K222 CDP, pass\n");
 		} else {
 			while (!is_usb_rdy() && timeout > 0) {
 				msleep(100);
 				timeout--;
 			}
 			if (timeout == 0)
-				pr_info("JD_K220 CDP, timeout\n");
+				pr_info("JD_K222 CDP, timeout\n");
 			else
-				pr_info("JD_K220 CDP, free\n");
+				pr_info("JD_K222 CDP, free\n");
 		}
 	}
-	jd_bc11_wait_first = false;
 }
 
 /* Sleepable. Preserve errors for the manager, never for the legacy enum. */
@@ -162,7 +158,7 @@ int hw_charging_get_charger_type(void)
 #ifdef CONFIG_JD_P10_USB_CHRDET
 	int type;
 
-	jd_bc11_ready_gate();
+	/* K222: pure cached read; the ready gate lives in sgm_dpdm_detect(). */
 	type = jd_p10_source_type();
 #else
 	struct charger_device *primary;
