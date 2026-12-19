@@ -8,6 +8,7 @@
  */
 
 #include <linux/of_platform.h>
+#include <linux/workqueue.h>
 
 #include <usb20.h>
 #include "musb_dr.h"
@@ -298,6 +299,18 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 		dev_info(dev, "op_mode %d, skip set role\n", otg_sx->op_mode);
 		return 0;
 	}
+
+	/*
+	 * K242: st_wq is single-threaded and may still hold host_connect /
+	 * host_disconnect work queued by an earlier role transition (for example
+	 * a fast cmode 2->0->1 sequence, or HOST->DEVICE before host_connect ran).
+	 * do_host_work() programs the PHY to HOST and later INVALID; if that runs
+	 * after the device PHY setup below, the connect work starts the gadget
+	 * with PHY mode INVALID.  Drain the queue here, before configuring the
+	 * device PHY and queuing a fresh connection work.
+	 */
+	if (role == USB_ROLE_DEVICE && musb->st_wq)
+		flush_workqueue(musb->st_wq);
 
 	id_event = (role == USB_ROLE_HOST);
 	vbus_event = (role == USB_ROLE_DEVICE);
