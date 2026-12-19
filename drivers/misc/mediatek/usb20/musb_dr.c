@@ -280,9 +280,13 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	 * skipped, VBUS_VALID queues connection work while is_host is still true
 	 * (dropped by do_connection_work), the host-disconnect work clears is_host,
 	 * and phy_power_off leaves the gadget permanently disconnected.
+	 * K241: also treat a pending ID_GROUND mailbox state as host-side, so a
+	 * fast HOST->DEVICE transition before do_host_work runs still takes the
+	 * NONE transit (host_connect/host_disconnect are ordered before connect).
 	 */
 	if ((role == USB_ROLE_DEVICE &&
-	     (otg_sx->latest_role == USB_ROLE_HOST || musb->is_host)) ||
+	     (otg_sx->latest_role == USB_ROLE_HOST || musb->is_host ||
+	      (otg_sx->sw_state & MUSB_ID_GROUND))) ||
 	    (role == USB_ROLE_HOST && otg_sx->latest_role == USB_ROLE_DEVICE)) {
 		DBG(0, "force USB_ROLE_NONE transit state.\n");
 		mt_usb_role_sx_set(dev, USB_ROLE_NONE);
