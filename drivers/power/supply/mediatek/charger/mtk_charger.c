@@ -1919,6 +1919,12 @@ static bool jd_p10_manage(struct charger_manager *info, int cable, int type,
 			charger_manager_notifier(info,
 						 CHARGER_NOTIFY_STOP_CHARGING);
 			mtk_charger_plug_out(info);
+			/* K232: mtk_charger_plug_out() clears polling; the cable is
+			 * still connected, so keep the thread polling to reclassify
+			 * even without an external kick.
+			 */
+			info->charger_thread_polling = true;
+			chr_err("JD_K232: polling restored after invalid-class plug_out\n");
 		}
 		info->jd_session = false;
 		info->jd_charging_notified = false;
