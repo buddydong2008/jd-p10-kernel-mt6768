@@ -75,6 +75,10 @@ struct sgm4154x {
 	/* K221: detect loop owns REG0E; IRQ capture is deferred while active. */
 	bool dpdm_active;
 	unsigned int dpdm_irq_skipped;
+	unsigned int dpdm_irq_compensated;
+	unsigned int dpdm_comp_errors;
+	/* K229: fail closed if EN_HIZ restore could not be verified. */
+	bool dpdm_hiz_fault;
 	struct mutex dpdm_lock;
 	struct wakeup_source *otg_ws;
 };
@@ -272,6 +276,40 @@ out:
 	return captured;
 }
 
+/*
+ * K229: called with io_lock held while dpdm_active is still true, after the
+ * detection loop finished owning REG0E. Replay one latch capture for all
+ * IRQs skipped during the detect window. The row keeps the current irq_count
+ * (skipped rows already have -EINPROGRESS sentinels with that same count).
+ */
+static void sgm_dpdm_compensate_locked(struct sgm4154x *sgm,
+				      unsigned int skipped)
+{
+	struct sgm_irq_row *row;
+	int history, live, detection;
+
+	history = sgm_read_locked(sgm, 9);
+	live = sgm_read_locked(sgm, 9);
+	detection = sgm_read_locked(sgm, 14);
+	sgm->history = history;
+	sgm->live = live;
+	sgm->detection = detection;
+	if (history < 0 || live < 0 || detection < 0) {
+		sgm->dpdm_comp_errors++;
+		sgm->latch_errors++;
+	}
+	row = &sgm->rows[sgm->handled++ % SGM_IRQ_ROWS];
+	row->ns = ktime_get_boottime_ns();
+	row->irq = sgm->irq_count;
+	row->history = history;
+	row->live = live;
+	row->detection = detection;
+	dev_info(&sgm->client->dev,
+		 "JD_K229 irq_compensated skipped=%u irq=%u history=%d live=%d detect=%d comp_errors=%u\n",
+		 skipped, sgm->irq_count, history, live, detection,
+		 sgm->dpdm_comp_errors);
+}
+
 static int sgm_enabled(struct charger_device *chg, bool *en)
 {
 	int reg = sgm_read(charger_get_data(chg), SGM_CTRL);
@@ -412,16 +450,63 @@ out:
 	return ret;
 }
 
+#define SGM_VERIFY_RETRIES	3
+#define SGM_VERIFY_RETRY_MS	5
+
+/*
+ * K229: RMW with readback verification and bounded retries. Returns 0 only
+ * when the masked bits are confirmed in hardware (including new == old).
+ */
+static int sgm_update_bits_verified(struct sgm4154x *sgm, u8 reg, u8 mask,
+				    u8 val, int retries)
+{
+	int attempt, old, new, rb, ret = 0;
+
+	for (attempt = 0; attempt < retries; attempt++) {
+		mutex_lock(&sgm->io_lock);
+		old = i2c_smbus_read_byte_data(sgm->client, reg);
+		if (old < 0) {
+			ret = old;
+		} else {
+			new = (old & ~mask) | (val & mask);
+			if (new == old) {
+				ret = 0;
+			} else {
+				ret = i2c_smbus_write_byte_data(sgm->client, reg, new);
+				if (ret >= 0) {
+					rb = i2c_smbus_read_byte_data(sgm->client, reg);
+					if (rb < 0)
+						ret = rb;
+					else if ((rb & mask) != (val & mask))
+						ret = -EIO;
+					else
+						ret = 0;
+				}
+			}
+		}
+		mutex_unlock(&sgm->io_lock);
+		if (!ret)
+			return 0;
+		dev_err_ratelimited(&sgm->client->dev,
+				    "K229 verify %02x mask=%02x val=%02x attempt %d/%d failed: %d\n",
+				    reg, mask, val, attempt + 1, retries, ret);
+		if (attempt + 1 < retries)
+			msleep(SGM_VERIFY_RETRY_MS);
+	}
+	return ret;
+}
+
 /* Mirror OEM sgm4154x_enable_chg_type_det: clear REG0D bits 1..4,
  * retrigger DPDM through REG07 bit7, wait for REG0E bit7 with VBUS good
  * (up to 11 rounds), then classify REG08.
  */
 static int sgm_dpdm_detect(struct sgm4154x *sgm)
 {
-	int i, ret, reg08 = -1, reg0e = -1, vbus = -1;
+	int i, ret = 0, reg08 = -1, reg0e = -1, vbus = -1;
 	int rounds = 0;
 	unsigned int skipped = 0;
-	bool hiz_restore = false;
+	bool hiz_restore = false, done = false;
+	const char *reason = "ok";
 	int reg00, type = -1;
 
 	/* K221: serialize detection and keep the IRQ thread from consuming
@@ -429,8 +514,11 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	 * @0xffffff8008bef120 only queues delayed work and never reads REG0E,
 	 * so its detect loop exits on DPDM_STAT bit7 at round 1 or 2. Our
 	 * immediate sgm_capture() consumed bit7 every round (K188 logs).
+	 * K229: clear the cached type for the whole window; only a completed
+	 * valid detection with VBUS good and verified Hi-Z restore commits.
 	 */
 	mutex_lock(&sgm->dpdm_lock);
+	WRITE_ONCE(sgm->ext_type, CHARGER_UNKNOWN);
 #ifdef CONFIG_JD_P10_USB_CHRDET
 	/* K222: gate the real BC1.2 detection, not the USB_TYPE getter. */
 	jd_p10_bc11_ready_gate();
@@ -452,83 +540,144 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 	 * leave Hi-Z for the detection loop only; CHG_CONFIG stays 0, so
 	 * charging remains disabled until mtk_charger_plug_in(), and the
 	 * original EN_HIZ setting is restored before returning.
+	 * K229: clear/restore use readback-verified retries; restore failure
+	 * sets dpdm_hiz_fault and forces CHG_CONFIG off (fail closed).
 	 */
 	reg00 = sgm_read(sgm, SGM_IIN);
 	if (reg00 < 0) {
 		ret = reg00;
+		reason = "reg00_read";
 		goto out;
 	}
 	if (reg00 & BIT(7)) {
-		ret = sgm_update_bits(sgm, SGM_IIN, BIT(7), 0);
-		if (ret)
-			goto out;
 		hiz_restore = true;
-		pr_info("JD_K226 exit_hiz reg00=%02x\n", reg00);
+		ret = sgm_update_bits_verified(sgm, SGM_IIN, BIT(7), 0,
+					       SGM_VERIFY_RETRIES);
+		if (ret) {
+			reason = "clear_hiz";
+			goto out;
+		}
+		pr_info("JD_K229 exit_hiz reg00=%02x\n", reg00);
 	} else {
-		pr_info("JD_K226 hiz_already_clear reg00=%02x\n", reg00);
+		pr_info("JD_K229 hiz_already_clear reg00=%02x\n", reg00);
 	}
 	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0);
-	if (ret)
+	if (ret) {
+		reason = "clear_dpdmin";
 		goto out;
+	}
 	for (i = 0; i < 11; i++) {
 		msleep(80);
 		ret = sgm_update_bits(sgm, SGM_DPDM_CTRL, 0x80, 0x80);
-		if (ret)
+		if (ret) {
+			reason = "trigger";
 			goto out;
+		}
 		msleep(20);
 		reg0e = sgm_read(sgm, SGM_DPDM_STAT);
 		if (reg0e < 0) {
 			ret = reg0e;
+			reason = "reg0e_io";
 			goto out;
 		}
 		reg08 = sgm_read(sgm, SGM_STATUS);
 		if (reg08 < 0) {
 			ret = reg08;
+			reason = "reg08_io";
 			goto out;
 		}
 		vbus = sgm_read(sgm, SGM_VBUS);
 		if (vbus < 0) {
 			ret = vbus;
+			reason = "vbus_io";
 			goto out;
 		}
 		rounds = i + 1;
 		dev_info(&sgm->client->dev,
-			 "K188 sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg0e=%02x reg08=%02x vbus=%02x\n",
+			 "K229 sgm4154x_enable_chg_type_det: count_max=%d,iidet_bit=%d,dpdm_status =%d reg0e=%02x reg08=%02x vbus=%02x\n",
 			 i + 1, 1, !!(reg0e & 0x80), reg0e, reg08, vbus);
-		if ((reg0e & 0x80) && (vbus & SGM_VBUS_GD))
+		if (!(vbus & SGM_VBUS_GD)) {
+			reason = "vbus_lost";
+			ret = -ENODEV;
 			break;
-	}
-	if (reg08 >= 0)
-		type = sgm_source(reg08);
-out:
-	if (hiz_restore) {
-		int hret = sgm_update_bits(sgm, SGM_IIN, BIT(7), BIT(7));
-		if (hret) {
-			dev_err(&sgm->client->dev,
-				"K226 failed to restore EN_HIZ: %d\n", hret);
-			if (ret >= 0)
-				ret = hret;
-		} else {
-			pr_info("JD_K226 restore_hiz ok\n");
+		}
+		if (reg0e & 0x80) {
+			done = true;
+			break;
 		}
 	}
-	if (ret >= 0 && type >= 0) {
+	if (!done) {
+		if (ret >= 0) {
+			reason = "timeout";
+			ret = -ETIMEDOUT;
+		}
+		goto out;
+	}
+	switch (reg08 & 0xe0) {
+	case 0x20:
+	case 0x40:
+	case 0xa0:
+		type = sgm_source(reg08);
+		break;
+	default:
+		/* K229: do not map an unconfirmed/invalid status to DCP. */
+		reason = "invalid_type";
+		ret = -EPROTO;
+		goto out;
+	}
+out:
+	if (ret < 0) {
+		type = -1;
+		WRITE_ONCE(sgm->ext_type, CHARGER_UNKNOWN);
+	}
+	if (hiz_restore) {
+		int hret = sgm_update_bits_verified(sgm, SGM_IIN, BIT(7), BIT(7),
+						    SGM_VERIFY_RETRIES);
+		if (hret) {
+			int cret;
+			dev_err(&sgm->client->dev,
+				"K229 failed to restore EN_HIZ: %d\n", hret);
+			WRITE_ONCE(sgm->dpdm_hiz_fault, true);
+			cret = sgm_update_bits(sgm, SGM_CTRL, BIT(4), 0);
+			if (cret)
+				dev_err(&sgm->client->dev,
+					"K229 fail-safe CHG_CONFIG off failed: %d\n",
+					cret);
+			if (ret >= 0) {
+				ret = hret;
+				reason = "restore_hiz";
+			}
+		} else {
+			WRITE_ONCE(sgm->dpdm_hiz_fault, false);
+			pr_info("JD_K229 restore_hiz ok\n");
+		}
+	}
+	if (ret >= 0 && type > 0) {
 		WRITE_ONCE(sgm->ext_type, type);
 		ret = type;
+	} else if (type > 0) {
+		WRITE_ONCE(sgm->ext_type, CHARGER_UNKNOWN);
 	}
 	Charger_Detect_Release();
 	mutex_lock(&sgm->io_lock);
-	WRITE_ONCE(sgm->dpdm_active, false);
 	skipped = sgm->dpdm_irq_skipped;
+	if (skipped > 0) {
+		sgm_dpdm_compensate_locked(sgm, skipped);
+		sgm->dpdm_irq_skipped = 0;
+		sgm->dpdm_irq_compensated++;
+	}
+	WRITE_ONCE(sgm->dpdm_active, false);
 	mutex_unlock(&sgm->io_lock);
 	if (ret < 0)
 		dev_warn(&sgm->client->dev,
-			 "K221 dpdm failed ret=%d rounds=%d irq_skipped=%u\n",
-			 ret, rounds, skipped);
+			 "K229 dpdm failed ret=%d reason=%s rounds=%d skipped=%u compensated=%u comp_errors=%u hiz_fault=%d\n",
+			 ret, reason, rounds, skipped, sgm->dpdm_irq_compensated,
+			 sgm->dpdm_comp_errors, READ_ONCE(sgm->dpdm_hiz_fault));
 	else
 		dev_info(&sgm->client->dev,
-			 "K221 dpdm result=%d rounds=%d irq_skipped=%u\n",
-			 ret, rounds, skipped);
+			 "K229 dpdm result=%d rounds=%d skipped=%u compensated=%u hiz_fault=%d\n",
+			 ret, rounds, skipped, sgm->dpdm_irq_compensated,
+			 READ_ONCE(sgm->dpdm_hiz_fault));
 	mutex_unlock(&sgm->dpdm_lock);
 	return ret;
 }
@@ -598,7 +747,10 @@ static int sgm_set_input_current(struct charger_device *chg, u32 ua)
 	if (ua < 100000 || ua > 3200000)
 		return -EINVAL;
 	idx = (ua - 100000) / 100000;
+	/* K229: REG00 writers serialize with the detection window. */
+	mutex_lock(&sgm->dpdm_lock);
 	ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, idx);
+	mutex_unlock(&sgm->dpdm_lock);
 	if (!ret)
 		dev_info_ratelimited(&sgm->client->dev,
 				     "set iindpm uA=%u idx=%u\n", ua, idx);
@@ -681,10 +833,20 @@ static int sgm_enable(struct charger_device *chg, bool en)
 	struct sgm4154x *sgm = charger_get_data(chg);
 	int ret;
 
+	mutex_lock(&sgm->dpdm_lock);
+	if (en && READ_ONCE(sgm->dpdm_hiz_fault)) {
+		dev_err_ratelimited(&sgm->client->dev,
+				    "K229 charging enable refused: EN_HIZ restore fault\n");
+		mutex_unlock(&sgm->dpdm_lock);
+		return -EIO;
+	}
 	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(4), en ? BIT(4) : 0);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&sgm->dpdm_lock);
 		return ret;
+	}
 	ret = sgm_update_bits(sgm, SGM_IIN, BIT(7), en ? 0 : BIT(7));
+	mutex_unlock(&sgm->dpdm_lock);
 	if (!ret)
 		dev_info_ratelimited(&sgm->client->dev,
 				     "charge %s\n", en ? "enabled" : "disabled");
@@ -790,9 +952,8 @@ static int sgm_send_ta_current_pattern(struct charger_device *chg, bool is_inc)
  * returns on read failure, checks the clear write, checks the restore write,
  * and reads REG00 back to verify the saved IIN limit bits were restored.
  */
-static int sgm_reset_ta(struct charger_device *chg)
+static int __sgm_reset_ta(struct sgm4154x *sgm)
 {
-	struct sgm4154x *sgm = charger_get_data(chg);
 	int reg, ret;
 
 	reg = sgm_read(sgm, SGM_IIN);
@@ -841,6 +1002,18 @@ static int sgm_reset_ta(struct charger_device *chg)
 	return 0;
 }
 
+static int sgm_reset_ta(struct charger_device *chg)
+{
+	struct sgm4154x *sgm = charger_get_data(chg);
+	int ret;
+
+	/* K229: serialize REG00 RMW with the detection window. */
+	mutex_lock(&sgm->dpdm_lock);
+	ret = __sgm_reset_ta(sgm);
+	mutex_unlock(&sgm->dpdm_lock);
+	return ret;
+}
+
 /* OEM sgm4154x_dump_register @0xffffff8008bef99c: read-only 16-reg dump. */
 static int sgm_dump_registers(struct charger_device *chg)
 {
@@ -870,6 +1043,7 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	/* Match the OEM probe: no watchdog, 180 mA precharge/termination,
 	 * 200 mV recharge threshold, OVP 11 (6.55 V).
 	 */
+	mutex_lock(&sgm->dpdm_lock);
 	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
@@ -880,6 +1054,7 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x04);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
+	mutex_unlock(&sgm->dpdm_lock);
 	if (ret)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
 	else
