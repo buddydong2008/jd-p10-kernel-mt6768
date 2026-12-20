@@ -1194,7 +1194,10 @@ static void jd_p10_detect(struct work_struct *work)
 	ret = -ENODEV;
 #endif
 #ifdef CONFIG_TCPC_HUSB311
-	if (!extcon->tcpc_dev) {
+	/* Do not register a new notifier once teardown has started. The
+	 * race with cleanup is still closed by re-checking the binding
+	 * after cleanup has drained jd_work. */
+	if (!READ_ONCE(extcon->jd_shutting_down) && !extcon->tcpc_dev) {
 		struct tcpc_device *tdev = tcpc_dev_get_by_name("type_c_port0");
 		if (tdev) {
 			extcon->tcpc_nb.notifier_call = jd_p1_event;
@@ -1202,8 +1205,8 @@ static void jd_p10_detect(struct work_struct *work)
 						      TCP_NOTIFY_TYPE_USB |
 						      TCP_NOTIFY_TYPE_VBUS |
 						      TCP_NOTIFY_TYPE_MISC) == 0) {
-				extcon->tcpc_dev = tdev;
 				extcon->jd_tcpc_unregistered = false;
+				extcon->tcpc_dev = tdev;
 				dev_info(extcon->dev, "JD_USB TCPC late bind ok\n");
 			} else {
 				put_device(&tdev->dev);
@@ -1631,6 +1634,19 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 }
 
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
+#ifdef CONFIG_TCPC_HUSB311
+static void jd_p10_tcpc_unbind(struct mtk_extcon_info *extcon)
+{
+	if (extcon->tcpc_dev && !extcon->jd_tcpc_unregistered) {
+		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+					    TCP_NOTIFY_TYPE_USB |
+					    TCP_NOTIFY_TYPE_VBUS |
+					    TCP_NOTIFY_TYPE_MISC);
+		extcon->jd_tcpc_unregistered = true;
+	}
+}
+#endif
+
 static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 {
 	int ret;
@@ -1647,18 +1663,8 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 		disable_irq(extcon->id_irq);
 	}
 #ifdef CONFIG_TCPC_HUSB311
-	if (extcon->tcpc_dev && !extcon->jd_tcpc_unregistered) {
-		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB |
-					    TCP_NOTIFY_TYPE_VBUS |
-					    TCP_NOTIFY_TYPE_MISC);
-		extcon->jd_tcpc_unregistered = true;
-	}
+	jd_p10_tcpc_unbind(extcon);
 #endif
-#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
-	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
-#endif
-	WRITE_ONCE(jd_cable_present, false);
 	/* K213: force a real hardware OFF attempt before waiting on any role
 	 * teardown; try_on refuses to enable once jd_shutting_down is set. */
 	extcon->vbus_state = JD_VBUS_UNKNOWN;
@@ -1673,6 +1679,18 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 	} else {
 		cancel_delayed_work_sync(&extcon->jd_work);
 	}
+#ifdef CONFIG_TCPC_HUSB311
+	/* A detect worker that had already passed its entry check may have
+	 * completed the late bind while cancel_delayed_work_sync() waited.
+	 * Unbind again now that no worker can register the notifier. */
+	jd_p10_tcpc_unbind(extcon);
+#endif
+	/* Publish the disconnected state only after jd_work is drained so a
+	 * concurrently finishing detect cannot leave stale cable globals. */
+#if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
+	WRITE_ONCE(jd_sampled_cable, -EAGAIN);
+#endif
+	WRITE_ONCE(jd_cable_present, false);
 	ret = usb_role_switch_set_role(extcon->role_sw, USB_ROLE_NONE);
 	if (ret)
 		dev_warn(extcon->dev, "JD_USB cleanup role none: %d\n", ret);
