@@ -59,6 +59,9 @@ struct husb311_chip {
 	int irq_gpio;
 	int irq;
 	int chip_id;
+	bool irq_requested;
+	bool irq_wake_enabled;
+	bool irq_worker_started;
 };
 
 #ifdef CONFIG_RT_REGMAP
@@ -564,6 +567,26 @@ static irqreturn_t husb311_intr_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void husb311_release_irq(struct husb311_chip *chip)
+{
+	if (chip->irq_wake_enabled) {
+		disable_irq_wake(chip->irq);
+		chip->irq_wake_enabled = false;
+	}
+	if (chip->irq_requested) {
+		free_irq(chip->irq, chip);
+		chip->irq_requested = false;
+	}
+	if (chip->irq_worker_started) {
+		kthread_flush_worker(&chip->irq_worker);
+		kthread_stop(chip->irq_worker_task);
+		chip->irq_worker_started = false;
+	}
+	cancel_delayed_work_sync(&chip->poll_work);
+	if (atomic_xchg(&chip->poll_count, 0))
+		cpu_idle_poll_ctrl(false);
+}
+
 static int husb311_init_alert(struct tcpc_device *tcpc)
 {
 	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
@@ -620,6 +643,7 @@ static int husb311_init_alert(struct tcpc_device *tcpc)
 		return PTR_ERR(chip->irq_worker_task);
 	}
 
+	chip->irq_worker_started = true;
 	sched_setscheduler(chip->irq_worker_task, SCHED_FIFO, &param);
 	kthread_init_work(&chip->irq_work, husb311_irq_work_handler);
 
@@ -629,18 +653,17 @@ static int husb311_init_alert(struct tcpc_device *tcpc)
 		pr_err("Error: failed to request irq%d (gpio = %d, ret = %d)\n",
 			chip->irq, chip->irq_gpio, ret);
 		kthread_stop(chip->irq_worker_task);
+		chip->irq_worker_started = false;
 		return ret;
 	}
+	chip->irq_requested = true;
 
 	ret = enable_irq_wake(chip->irq);
 	if (ret < 0) {
-		free_irq(chip->irq, chip);
-		kthread_stop(chip->irq_worker_task);
-		cancel_delayed_work_sync(&chip->poll_work);
-		if (atomic_xchg(&chip->poll_count, 0))
-			cpu_idle_poll_ctrl(false);
+		husb311_release_irq(chip);
 		return ret;
 	}
+	chip->irq_wake_enabled = true;
 	return 0;
 init_alert_err:
 	return ret;
@@ -985,8 +1008,11 @@ static int husb311_set_cc(struct tcpc_device *tcpc, int pull)
 #ifdef CONFIG_USB_POWER_DELIVERY
 	/* K228: OEM 08a05434 writes RXDZEN/RXDZSEL via init_cc_params(SNK_DFT)
 	 * before ROLE_CTRL while a PR_SWAP is pending. */
-	if (pull == TYPEC_CC_RD && tcpc->pd_wait_pr_swap_complete)
-		husb311h_init_cc_params(tcpc, TYPEC_CC_VOLT_SNK_DFT);
+	if (pull == TYPEC_CC_RD && tcpc->pd_wait_pr_swap_complete) {
+		ret = husb311h_init_cc_params(tcpc, TYPEC_CC_VOLT_SNK_DFT);
+		if (ret < 0)
+			return ret;
+	}
 #endif
 	pull1 = pull2 = pull;
 	/* K228: OEM 08a05414 leaves the inactive CC OPEN while attached source. */
@@ -1441,13 +1467,7 @@ static int husb311h_check_revision(struct i2c_client *client)
 
 static void husb311_stop_irq(struct husb311_chip *chip)
 {
-	disable_irq_wake(chip->irq);
-	free_irq(chip->irq, chip);
-	kthread_flush_worker(&chip->irq_worker);
-	kthread_stop(chip->irq_worker_task);
-	cancel_delayed_work_sync(&chip->poll_work);
-	if (atomic_xchg(&chip->poll_count, 0))
-		cpu_idle_poll_ctrl(false);
+	husb311_release_irq(chip);
 }
 
 
@@ -1640,12 +1660,11 @@ static void husb311_shutdown(struct i2c_client *client)
 {
 	struct husb311_chip *chip = i2c_get_clientdata(client);
 
-	/* Quiesce interrupt work before reconfiguring CC on shutdown. */
+	/* K260: fully release IRQ/wake/worker ownership before tcpm shutdown. */
 	if (chip != NULL) {
-		if (chip->irq)
-			disable_irq(chip->irq);
-		kthread_flush_worker(&chip->irq_worker);
-		tcpm_shutdown(chip->tcpc);
+		husb311_stop_irq(chip);
+		if (chip->tcpc)
+			tcpm_shutdown(chip->tcpc);
 	}
 }
 
