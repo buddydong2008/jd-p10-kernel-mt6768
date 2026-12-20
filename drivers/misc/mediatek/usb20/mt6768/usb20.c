@@ -356,6 +356,41 @@ struct clk *musb_clk_univpll3_d4;
 static struct regulator *reg_vusb;
 static struct regulator *reg_vio18;
 static struct regulator *reg_va12;
+
+static struct regulator *mt_usb_regulator_get_enable(struct device *dev,
+						      const char *name)
+{
+	struct regulator *reg;
+	int ret;
+
+	reg = regulator_get(dev, name);
+	if (IS_ERR(reg)) {
+		pr_err("regulator_get %s failed: %ld\n", name, PTR_ERR(reg));
+		return NULL;
+	}
+	ret = regulator_enable(reg);
+	if (ret < 0) {
+		pr_err("regulator_enable %s failed: %d\n", name, ret);
+		regulator_put(reg);
+		return NULL;
+	}
+	return reg;
+}
+
+static void mt_usb_regulator_disable_put(struct regulator **regp,
+					 const char *name)
+{
+	struct regulator *reg = *regp;
+	int ret;
+
+	if (!reg)
+		return;
+	*regp = NULL;
+	ret = regulator_disable(reg);
+	if (ret < 0)
+		pr_err("regulator_disable %s failed: %d\n", name, ret);
+	regulator_put(reg);
+}
 #endif
 
 void __iomem *usb_phy_base;
@@ -1787,46 +1822,9 @@ static int __init mt_usb_init(struct musb *musb)
 		goto err_phy_power_on;
 
 #ifndef FPGA_PLATFORM
-	reg_vusb = regulator_get(musb->controller, "vusb");
-	if (!IS_ERR(reg_vusb)) {
-#ifdef NEVER
-#define	VUSB33_VOL_MIN 3070000
-#define	VUSB33_VOL_MAX 3070000
-		ret = regulator_set_voltage(reg_vusb,
-					VUSB33_VOL_MIN, VUSB33_VOL_MAX);
-		if (ret < 0)
-			pr_err("regulator set vol failed: %d\n", ret);
-		else
-			DBG(0, "regulator set vol ok, <%d,%d>\n",
-					VUSB33_VOL_MIN, VUSB33_VOL_MAX);
-#endif /* NEVER */
-		ret = regulator_enable(reg_vusb);
-		if (ret < 0) {
-			pr_err("regulator_enable vusb failed: %d\n", ret);
-			regulator_put(reg_vusb);
-		}
-	} else
-		pr_err("regulator_get vusb failed\n");
-
-	reg_vio18 = regulator_get(musb->controller, "vio18");
-	if (!IS_ERR(reg_vio18)) {
-		ret = regulator_enable(reg_vio18);
-		if (ret < 0) {
-			pr_err("regulator_enable vio18 failed: %d\n", ret);
-			regulator_put(reg_vio18);
-		}
-	} else
-		pr_err("regulator_get vio18 failed\n");
-
-	reg_va12 = regulator_get(musb->controller, "va12");
-	if (!IS_ERR(reg_va12)) {
-		ret = regulator_enable(reg_va12);
-		if (ret < 0) {
-			pr_err("regulator_enable va12 failed: %d\n", ret);
-			regulator_put(reg_va12);
-		}
-	} else
-		pr_err("regulator_get va12 failed\n");
+	reg_vusb = mt_usb_regulator_get_enable(musb->controller, "vusb");
+	reg_vio18 = mt_usb_regulator_get_enable(musb->controller, "vio18");
+	reg_va12 = mt_usb_regulator_get_enable(musb->controller, "va12");
 
 #endif
 
@@ -1880,20 +1878,6 @@ err_phy_init:
 static int mt_usb_exit(struct musb *musb)
 {
 	del_timer_sync(&musb->idle_timer);
-#ifndef FPGA_PLATFORM
-	if (reg_vusb) {
-		regulator_put(reg_vusb);
-		reg_vusb = NULL;
-	}
-	if (reg_va12) {
-		regulator_put(reg_va12);
-		reg_va12 = NULL;
-	}
-	if (reg_vio18) {
-		regulator_put(reg_vio18);
-		reg_vio18 = NULL;
-	}
-#endif
 #ifdef CONFIG_USB_MTK_OTG
 	/* K246: stop switch works before draining host works, then flush st_wq. */
 	mt_usb_otg_switch_exit(glue);
@@ -1903,6 +1887,11 @@ static int mt_usb_exit(struct musb *musb)
 #endif
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);
+#ifndef FPGA_PLATFORM
+	mt_usb_regulator_disable_put(&reg_va12, "va12");
+	mt_usb_regulator_disable_put(&reg_vio18, "vio18");
+	mt_usb_regulator_disable_put(&reg_vusb, "vusb");
+#endif
 	mt_usb_wakeup_cleanup(musb);
 	return 0;
 }
