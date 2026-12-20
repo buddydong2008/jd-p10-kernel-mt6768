@@ -40,6 +40,7 @@ MODULE_LICENSE("GPL v2");
 
 struct device_node	*usb_node;
 static int		iddig_eint_num;
+static bool		iddig_inited;
 static ktime_t		ktime_start, ktime_end;
 static struct		regulator *reg_vbus;
 
@@ -412,15 +413,21 @@ module_param(host_test_vbus_only, int, 0644);
 static int host_plug_test_triggered;
 void switch_int_to_device(struct musb *musb)
 {
-	irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_HIGH);
-	enable_irq(iddig_eint_num);
+	/* K249: never touch the IDDIG IRQ after iddig_int_exit(). */
+	if (READ_ONCE(iddig_inited) && iddig_eint_num > 0) {
+		irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_HIGH);
+		enable_irq(iddig_eint_num);
+	}
 	DBG(0, "%s is done\n", __func__);
 }
 
 void switch_int_to_host(struct musb *musb)
 {
-	irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_LOW);
-	enable_irq(iddig_eint_num);
+	/* K249: never touch the IDDIG IRQ after iddig_int_exit(). */
+	if (READ_ONCE(iddig_inited) && iddig_eint_num > 0) {
+		irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_LOW);
+		enable_irq(iddig_eint_num);
+	}
 	DBG(0, "%s is done\n", __func__);
 }
 
@@ -736,11 +743,33 @@ static int iddig_int_init(void)
 {
 	int	ret = 0;
 
-	ret = platform_driver_register(&otg_iddig_driver);
-	if (ret)
-		DBG(0, "ret:%d\n", ret);
+	/* K249: one registration per lifecycle; set_option 0 may call again. */
+	if (READ_ONCE(iddig_inited))
+		return 0;
 
+	ret = platform_driver_register(&otg_iddig_driver);
+	if (ret) {
+		DBG(0, "ret:%d\n", ret);
+		return ret;
+	}
+
+	WRITE_ONCE(iddig_inited, true);
 	return 0;
+}
+
+static void iddig_int_exit(void)
+{
+	/* K249: idempotent exit matching iddig_int_init(). */
+	if (!READ_ONCE(iddig_inited))
+		return;
+
+	WRITE_ONCE(iddig_inited, false);
+	platform_driver_unregister(&otg_iddig_driver);
+	if (iddig_eint_num > 0) {
+		/* free_irq() also handles the handler-disabled IRQ depth. */
+		free_irq(iddig_eint_num, NULL);
+		iddig_eint_num = 0;
+	}
 }
 
 void mt_usb_otg_init(struct musb *musb)
@@ -751,14 +780,6 @@ void mt_usb_otg_init(struct musb *musb)
 
 	/* test */
 	INIT_DELAYED_WORK(&host_plug_test_work, do_host_plug_test_work);
-
-	/* K248: publish ready and clear exiting in one critical section, after
-	 * INIT_DELAYED_WORK; admission helpers require ready && !exiting.
-	 */
-	spin_lock_irqsave(&host_work_lock, flags);
-	WRITE_ONCE(host_work_ready, true);
-	host_work_exiting = false;
-	spin_unlock_irqrestore(&host_work_lock, flags);
 	ktime_start = ktime_get();
 
 	/* CONNECTION MANAGEMENT*/
@@ -775,6 +796,14 @@ void mt_usb_otg_init(struct musb *musb)
 	/* EP table */
 	musb->fifo_cfg_host = fifo_cfg_host;
 	musb->fifo_cfg_host_size = ARRAY_SIZE(fifo_cfg_host);
+
+	/* K249: publish ready/exiting only after iddig registration and fifo
+	 * configuration are complete; admission helpers require both flags.
+	 */
+	spin_lock_irqsave(&host_work_lock, flags);
+	WRITE_ONCE(host_work_ready, true);
+	host_work_exiting = false;
+	spin_unlock_irqrestore(&host_work_lock, flags);
 	mutex_unlock(&host_work_lifecycle_lock);
 }
 EXPORT_SYMBOL(mt_usb_otg_init);
@@ -782,6 +811,8 @@ EXPORT_SYMBOL(mt_usb_otg_init);
 void mt_usb_otg_exit(struct musb *musb)
 {
 	DBG(0, "OTG disable vbus\n");
+	/* K249: stop IDDIG registration/IRQ before host-work teardown. */
+	iddig_int_exit();
 	host_work_teardown();
 }
 EXPORT_SYMBOL(mt_usb_otg_exit);
