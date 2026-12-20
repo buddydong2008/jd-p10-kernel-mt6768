@@ -197,6 +197,23 @@ bool mt_usb_host_work_exiting(void)
 	return READ_ONCE(host_work_exiting);
 }
 EXPORT_SYMBOL(mt_usb_host_work_exiting);
+#ifdef CONFIG_USB_MTK_OTG
+bool mt_usb_st_wq_queue_delayed(struct delayed_work *dwork, unsigned long delay)
+{
+	unsigned long flags;
+	bool queued = false;
+
+	if (!mtk_musb || !mtk_musb->st_wq)
+		return false;
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	if (!host_work_exiting)
+		queued = queue_delayed_work(mtk_musb->st_wq, dwork, delay);
+	spin_unlock_irqrestore(&host_work_lock, flags);
+	return queued;
+}
+EXPORT_SYMBOL(mt_usb_st_wq_queue_delayed);
+#endif
 
 static void host_work_finish(struct mt_usb_work *work)
 {
@@ -352,10 +369,34 @@ static void host_work_teardown(void)
 		kfree(work);
 	}
 
+	/* K247: final synchronous cancel catches any plug-test work queued
+	 * before host_work_exiting became visible to a running do_host_work.
+	 */
+	cancel_delayed_work_sync(&host_plug_test_work);
+
 	spin_lock_irqsave(&host_work_lock, flags);
 	WRITE_ONCE(host_work_ready, false);
 	spin_unlock_irqrestore(&host_work_lock, flags);
 	mutex_unlock(&host_work_lifecycle_lock);
+}
+
+/* K247: plug-test work is re-queued from do_host_work; serialize that
+ * admission with host_work_teardown setting host_work_exiting.
+ */
+static bool host_plug_test_schedule(void)
+{
+	unsigned long flags;
+	bool queued = false;
+
+	if (!mtk_musb || !mtk_musb->st_wq)
+		return false;
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	if (!host_work_exiting)
+		queued = queue_delayed_work(mtk_musb->st_wq,
+					    &host_plug_test_work, 0);
+	spin_unlock_irqrestore(&host_work_lock, flags);
+	return queued;
 }
 
 int host_plug_test_enable; /* default disable */
@@ -570,8 +611,7 @@ static void do_host_work(struct work_struct *data)
 			switch_int_to_device(mtk_musb);
 
 		if (host_plug_test_enable && !host_plug_test_triggered)
-			queue_delayed_work(mtk_musb->st_wq,
-						&host_plug_test_work, 0);
+			host_plug_test_schedule();
 		usb_clk_state = OFF_TO_ON;
 	}  else if (!host_on && mtk_musb->is_host) {
 		/* switch from host -> device */

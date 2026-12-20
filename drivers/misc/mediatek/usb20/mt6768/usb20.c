@@ -790,16 +790,17 @@ void trigger_disconnect_check_work(void)
 {
 	static int inited;
 
-#ifdef CONFIG_USB_MTK_OTG
-	if (mt_usb_host_work_exiting())
-		return;
-#endif
 	if (!inited) {
 		INIT_DELAYED_WORK(&disconnect_check_work,
 			do_disconnect_check_work);
 		inited = 1;
 	}
+#ifdef CONFIG_USB_MTK_OTG
+	if (!mt_usb_st_wq_queue_delayed(&disconnect_check_work, 0))
+		DBG(0, "usb teardown active, drop disconnect check work\n");
+#else
 	queue_delayed_work(mtk_musb->st_wq, &disconnect_check_work, 0);
+#endif
 }
 
 static bool musb_hal_is_vbus_exist(void)
@@ -928,12 +929,6 @@ static void issue_connection_work(int ops)
 		DBG(0, "mtk_musb = NULL\n");
 		return;
 	}
-#ifdef CONFIG_USB_MTK_OTG
-	if (mt_usb_host_work_exiting()) {
-		DBG(0, "usb teardown active, drop connection ops<%d>\n", ops);
-		return;
-	}
-#endif
 	/* create and prepare worker */
 	work = kzalloc(sizeof(struct mt_usb_work), GFP_ATOMIC);
 	if (!work) {
@@ -944,7 +939,15 @@ static void issue_connection_work(int ops)
 	INIT_DELAYED_WORK(&work->dwork, do_connection_work);
 	/* issue connection work */
 	DBG(0, "issue work, ops<%d>\n", ops);
+#ifdef CONFIG_USB_MTK_OTG
+	if (!mt_usb_st_wq_queue_delayed(&work->dwork, 0)) {
+		DBG(0, "usb teardown active, drop connection ops<%d>\n", ops);
+		kfree(work);
+		return;
+	}
+#else
 	queue_delayed_work(mtk_musb->st_wq, &work->dwork, 0);
+#endif
 }
 
 void mt_usb_connect(void)

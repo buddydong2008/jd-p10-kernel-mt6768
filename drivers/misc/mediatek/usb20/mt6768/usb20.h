@@ -51,6 +51,8 @@ extern struct mt_usb_glue *glue;
 extern int kernel_init_done;
 #ifdef CONFIG_USB_MTK_OTG
 extern bool mt_usb_host_work_exiting(void);
+extern bool mt_usb_st_wq_queue_delayed(struct delayed_work *dwork,
+					unsigned long delay);
 #endif
 
 extern unsigned int upmu_get_rgs_chrdet(void);
