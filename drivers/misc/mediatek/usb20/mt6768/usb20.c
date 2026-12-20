@@ -887,7 +887,9 @@ void do_connection_work(struct work_struct *data)
 
 	if (!mtk_musb->power && (usb_on == true)) {
 		/* enable usb */
-		if (!mtk_musb->usb_lock->active) {
+		if (!mtk_musb->usb_lock) {
+			DBG(0, "wakeup source missing\n");
+		} else if (!mtk_musb->usb_lock->active) {
 			__pm_stay_awake(mtk_musb->usb_lock);
 			DBG(0, "lock\n");
 		} else {
@@ -901,11 +903,15 @@ void do_connection_work(struct work_struct *data)
 	} else if (mtk_musb->power && (usb_on == false)) {
 		/* disable usb */
 		musb_stop(mtk_musb);
-		if (mtk_musb->usb_lock->active) {
-			DBG(0, "unlock\n");
-			__pm_relax(mtk_musb->usb_lock);
+		if (mtk_musb->usb_lock) {
+			if (mtk_musb->usb_lock->active) {
+				DBG(0, "unlock\n");
+				__pm_relax(mtk_musb->usb_lock);
+			} else {
+				DBG(0, "lock not active\n");
+			}
 		} else {
-			DBG(0, "lock not active\n");
+			DBG(0, "wakeup source missing\n");
 		}
 		usb_clk_state = ON_TO_OFF;
 		mtk_musb->xceiv->otg->state = OTG_STATE_B_IDLE;
@@ -1726,6 +1732,18 @@ static int add_usb_i2c_driver(void)
 }
 #endif				/* End of FPGA_PLATFORM */
 
+static void mt_usb_wakeup_cleanup(struct musb *musb)
+{
+	if (!musb->usb_lock)
+		return;
+	if (musb->usb_lock->active) {
+		DBG(0, "relax usb_lock on teardown\n");
+		__pm_relax(musb->usb_lock);
+	}
+	wakeup_source_unregister(musb->usb_lock);
+	musb->usb_lock = NULL;
+}
+
 static int __init mt_usb_init(struct musb *musb)
 {
 	int ret;
@@ -1743,6 +1761,11 @@ static int __init mt_usb_init(struct musb *musb)
 	musb->is_host = false;
 	musb->fifo_size = 8 * 1024;
 	musb->usb_lock = wakeup_source_register(NULL, "USB suspend lock");
+	if (!musb->usb_lock) {
+		DBG(0, "fail to register USB suspend wakeup source\n");
+		ret = -ENOMEM;
+		goto err_phy_init;
+	}
 
 	ret = phy_init(glue->phy);
 	if (ret)
@@ -1850,7 +1873,7 @@ static int __init mt_usb_init(struct musb *musb)
 err_phy_power_on:
 	phy_exit(glue->phy);
 err_phy_init:
-
+	mt_usb_wakeup_cleanup(musb);
 	return ret;
 }
 
@@ -1880,6 +1903,7 @@ static int mt_usb_exit(struct musb *musb)
 #endif
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);
+	mt_usb_wakeup_cleanup(musb);
 	return 0;
 }
 
