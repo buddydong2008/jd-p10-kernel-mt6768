@@ -1888,6 +1888,7 @@ static int __init mt_usb_init(struct musb *musb)
 #endif
 	phy_set_mode(glue->phy, glue->phy_mode);
 
+	ret = 0;
 	if (glue->phy_mode != PHY_MODE_UART)
 		ret = phy_power_on(glue->phy);
 
@@ -1967,7 +1968,9 @@ static int mt_usb_exit(struct musb *musb)
 {
 	int ret = 0;
 
+#if defined(CONFIG_MTK_BASE_POWER)
 	del_timer_sync(&musb->idle_timer);
+#endif
 #ifdef CONFIG_USB_MTK_OTG
 	/* K246: stop switch works before draining host works, then flush st_wq. */
 	mt_usb_otg_switch_exit(glue);
@@ -1975,7 +1978,8 @@ static int mt_usb_exit(struct musb *musb)
 	if (musb->st_wq)
 		flush_workqueue(musb->st_wq);
 #endif
-	phy_power_off(glue->phy);
+	if (glue->phy_mode != PHY_MODE_UART)
+		phy_power_off(glue->phy);
 	phy_exit(glue->phy);
 #ifndef FPGA_PLATFORM
 	ret = mt_usb_regulator_cleanup_all();

@@ -2621,11 +2621,9 @@ fail3:
 fail2:
 	if (musb->irq_wake)
 		device_init_wakeup(dev, 0);
-	musb_platform_exit(musb);
-	/* K257: balance platform_enable() and prepare_clk() for failures
-	 * raised after platform_init() succeeded.
-	 */
+	/* K258: mirror the normal disable -> exit -> unprepare order. */
 	musb_platform_disable(musb);
+	musb_platform_exit(musb);
 	musb_platform_unprepare_clk(musb);
 	goto fail1;
 
