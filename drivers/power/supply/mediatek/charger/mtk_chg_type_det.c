@@ -337,6 +337,9 @@ static int mt_charger_set_property(struct power_supply *psy,
 	struct mt_charger *mtk_chg = power_supply_get_drvdata(psy);
 	struct charger_device *chg1_dev;
 	struct chg_type_info *cti;
+#ifdef CONFIG_EXTCON_USB_CHG
+	struct usb_extcon_info *info;
+#endif
 
 	pr_info("%s\n", __func__);
 
@@ -350,6 +353,9 @@ static int mt_charger_set_property(struct power_supply *psy,
 		pr_notice("%s: chg_type_info not ready\n", __func__);
 		return -ENODEV;
 	}
+#ifdef CONFIG_EXTCON_USB_CHG
+	info = mtk_chg->extcon_info;
+#endif
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -380,15 +386,17 @@ static int mt_charger_set_property(struct power_supply *psy,
 		if ((mtk_chg->chg_type == STANDARD_HOST) ||
 			(mtk_chg->chg_type == CHARGING_HOST) ||
 			(mtk_chg->chg_type == NONSTANDARD_CHARGER)) {
-				mt_usb_connect_v1();
-			#ifdef CONFIG_EXTCON_USB_CHG
-			info->vbus_state = 1;
-			#endif
+			mt_usb_connect_v1();
+		#ifdef CONFIG_EXTCON_USB_CHG
+			if (info)
+				info->vbus_state = 1;
+		#endif
 		} else {
 			mt_usb_disconnect_v1();
-			#ifdef CONFIG_EXTCON_USB_CHG
-			info->vbus_state = 0;
-			#endif
+		#ifdef CONFIG_EXTCON_USB_CHG
+			if (info)
+				info->vbus_state = 0;
+		#endif
 		}
 	}
 
@@ -1519,17 +1527,7 @@ static int mt_charger_remove(struct platform_device *pdev)
 		return 0;
 	cti = mt_charger->cti;
 
-#ifdef CONFIG_JD_P10_P0_SUPPLIES
-	jd_unregister_supplies(pdev);
-#else
-	power_supply_unregister(mt_charger->chg_psy);
-	power_supply_unregister(mt_charger->ac_psy);
-	power_supply_unregister(mt_charger->usb_psy);
-	power_supply_unregister(mt_charger->main_psy);
-#endif
-
 	pr_info("%s\n", __func__);
-	device_init_wakeup(&pdev->dev, false);
 	if (cti) {
 		if (cti->tcpc_dev) {
 			if (cti->pd_nb.notifier_call)
@@ -1552,6 +1550,15 @@ static int mt_charger_remove(struct platform_device *pdev)
 		}
 		mt_charger->cti = NULL;
 	}
+	device_init_wakeup(&pdev->dev, false);
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+	jd_unregister_supplies(pdev);
+#else
+	power_supply_unregister(mt_charger->chg_psy);
+	power_supply_unregister(mt_charger->ac_psy);
+	power_supply_unregister(mt_charger->usb_psy);
+	power_supply_unregister(mt_charger->main_psy);
+#endif
 
 	platform_set_drvdata(pdev, NULL);
 	return 0;
