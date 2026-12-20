@@ -1925,7 +1925,7 @@ EXPORT_SYMBOL(glue);
 static int mt_usb_probe(struct platform_device *pdev)
 {
 	struct musb_hdrc_platform_data *pdata = pdev->dev.platform_data;
-	struct platform_device *musb_pdev;
+	struct platform_device *musb_pdev = NULL;
 	struct musb_hdrc_config *config;
 	struct device_node *np = pdev->dev.of_node;
 #ifdef CONFIG_MTK_UART_USB_SWITCH
@@ -1936,6 +1936,12 @@ static int mt_usb_probe(struct platform_device *pdev)
 #endif
 	int ret = -ENOMEM;
 
+	/* K252: one glue per controller; never overwrite a live pointer. */
+	if (glue) {
+		dev_err(&pdev->dev, "mt_usb glue already exists\n");
+		return -EBUSY;
+	}
+
 	glue = kzalloc(sizeof(*glue), GFP_KERNEL);
 	if (!glue)
 		goto err0;
@@ -1944,32 +1950,34 @@ static int mt_usb_probe(struct platform_device *pdev)
 	musb_pdev = platform_device_alloc("musb-hdrc", PLATFORM_DEVID_NONE);
 	if (!musb_pdev) {
 		dev_notice(&pdev->dev, "failed to allocate musb pdev\n");
-		goto err1;
+		goto err_put_glue;
 	}
 
 	glue->phy = devm_of_phy_get_by_index(&pdev->dev, np, 0);
 	if (IS_ERR(glue->phy)) {
 		dev_err(&pdev->dev, "fail to getting phy %ld\n",
 			PTR_ERR(glue->phy));
-		return PTR_ERR(glue->phy);
+		ret = PTR_ERR(glue->phy);
+		goto err_put_glue;
 	}
 
 	glue->usb_phy = usb_phy_generic_register();
 	if (IS_ERR(glue->usb_phy)) {
 		dev_err(&pdev->dev, "fail to registering usb-phy %ld\n",
 			PTR_ERR(glue->usb_phy));
-		return PTR_ERR(glue->usb_phy);
+		ret = PTR_ERR(glue->usb_phy);
+		goto err_put_glue;
 	}
 	glue->xceiv = devm_usb_get_phy(&pdev->dev, USB_PHY_TYPE_USB2);
 	if (IS_ERR(glue->xceiv)) {
 		dev_err(&pdev->dev, "fail to getting usb-phy %d\n", ret);
 		ret = PTR_ERR(glue->xceiv);
-		goto err_unregister_usb_phy;
+		goto err_put_glue;
 	}
 	pdata = devm_kzalloc(&pdev->dev, sizeof(*pdata), GFP_KERNEL);
 	if (!pdata) {
 		dev_notice(&pdev->dev, "failed to allocate musb platform data\n");
-		goto err2;
+		goto err_put_glue;
 	}
 
 	config = devm_kzalloc(&pdev->dev, sizeof(*config), GFP_KERNEL);
@@ -1977,7 +1985,7 @@ static int mt_usb_probe(struct platform_device *pdev)
 		/* dev_notice(&pdev->dev,
 		 * "failed to allocate musb hdrc config\n");
 		 */
-		goto err2;
+		goto err_put_glue;
 	}
 
 #ifdef CONFIG_MTK_UART_USB_SWITCH
@@ -2034,7 +2042,7 @@ static int mt_usb_probe(struct platform_device *pdev)
 				pdev->resource, pdev->num_resources);
 	if (ret) {
 		dev_notice(&pdev->dev, "failed to add resources\n");
-		goto err2;
+		goto err_put_glue;
 	}
 
 #ifdef CONFIG_MTK_MUSB_QMU_SUPPORT
@@ -2059,25 +2067,29 @@ static int mt_usb_probe(struct platform_device *pdev)
 	glue->musb_clk = devm_clk_get(&pdev->dev, "usb0");
 	if (IS_ERR(glue->musb_clk)) {
 		DBG(0, "cannot get musb_clk clock\n");
-		goto err2;
+		ret = PTR_ERR(glue->musb_clk);
+		goto err_put_glue;
 	}
 
 	glue->musb_clk_top_sel = devm_clk_get(&pdev->dev, "usb0_clk_top_sel");
 	if (IS_ERR(glue->musb_clk_top_sel)) {
 		DBG(0, "cannot get musb_clk_top_sel clock\n");
-		goto err2;
+		ret = PTR_ERR(glue->musb_clk_top_sel);
+		goto err_put_glue;
 	}
 
 	glue->musb_clk_univpll3_d4 =
 		devm_clk_get(&pdev->dev, "usb0_clk_univpll3_d4");
 	if (IS_ERR(glue->musb_clk_univpll3_d4)) {
 		DBG(0, "cannot get musb_clk_univpll3_d4 clock\n");
-		goto err2;
+		ret = PTR_ERR(glue->musb_clk_univpll3_d4);
+		goto err_put_glue;
 	}
 
-	if (init_sysfs(&pdev->dev)) {
+	ret = init_sysfs(&pdev->dev);
+	if (ret) {
 		DBG(0, "failed to init_sysfs\n");
-		goto err2;
+		goto err_put_glue;
 	}
 #ifdef CONFIG_USB_MTK_OTG
 	pdata->dr_mode = usb_get_dr_mode(&pdev->dev);
@@ -2097,7 +2109,8 @@ static int mt_usb_probe(struct platform_device *pdev)
 		break;
 	default:
 		dev_err(&pdev->dev, "Error 'dr_mode' property\n");
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_put_glue;
 	}
 
 	DBG(0, "get dr_mode: %d\n", pdata->dr_mode);
@@ -2114,7 +2127,8 @@ static int mt_usb_probe(struct platform_device *pdev)
 		otg_sx->edev = extcon_get_edev_by_phandle(&musb_pdev->dev, 0);
 		if (IS_ERR(otg_sx->edev)) {
 			dev_err(&musb_pdev->dev, "couldn't get extcon device\n");
-			return PTR_ERR(otg_sx->edev);
+			ret = PTR_ERR(otg_sx->edev);
+			goto err_put_glue;
 		}
 	}
 #endif
@@ -2122,13 +2136,13 @@ static int mt_usb_probe(struct platform_device *pdev)
 	ret = platform_device_add_data(musb_pdev, pdata, sizeof(*pdata));
 	if (ret) {
 		dev_notice(&pdev->dev, "failed to add platform_data\n");
-		goto err2;
+		goto err_put_glue;
 	}
 	ret = platform_device_add(musb_pdev);
 
 	if (ret) {
 		dev_notice(&pdev->dev, "failed to register musb device\n");
-		goto err2;
+		goto err_put_glue;
 	}
 #endif /* FPGA_PLATFORM */
 	DBG(0, "USB probe done!\n");
@@ -2139,25 +2153,28 @@ static int mt_usb_probe(struct platform_device *pdev)
 
 	return 0;
 
-err2:
+err_put_glue:
+	/* K252: musb_pdev was never added (or add failed); drop one reference. */
 	platform_device_put(musb_pdev);
-	platform_device_unregister(glue->musb_pdev);
-err_unregister_usb_phy:
-	usb_phy_generic_unregister(glue->usb_phy);
-err1:
+	if (glue->usb_phy && !IS_ERR(glue->usb_phy))
+		usb_phy_generic_unregister(glue->usb_phy);
 	kfree(glue);
+	glue = NULL;
 err0:
 	return ret;
 }
 
 static int mt_usb_remove(struct platform_device *pdev)
 {
-	struct mt_usb_glue *glue = platform_get_drvdata(pdev);
-	struct platform_device *usb_phy = glue->usb_phy;
+	struct mt_usb_glue *g = platform_get_drvdata(pdev);
+	struct platform_device *usb_phy = g->usb_phy;
 
-	platform_device_unregister(glue->musb_pdev);
+	platform_device_unregister(g->musb_pdev);
 	usb_phy_generic_unregister(usb_phy);
-	kfree(glue);
+	kfree(g);
+	if (glue == g)
+		glue = NULL;
+	platform_set_drvdata(pdev, NULL);
 
 	return 0;
 }

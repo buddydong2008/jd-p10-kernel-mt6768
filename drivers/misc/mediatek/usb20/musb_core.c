@@ -2352,6 +2352,11 @@ static void musb_free(struct musb *musb)
 		musb->st_wq = NULL;
 	}
 
+	/* K252: drop the glue back-pointer while glue is still allocated. */
+	if (musb->glue && musb->glue->mtk_musb == musb) {
+		musb->glue->mtk_musb = NULL;
+	}
+
 	/* K251: late helpers check !mtk_musb; clear it while glue is still valid. */
 	if (mtk_musb == musb)
 		mtk_musb = NULL;
