@@ -267,25 +267,27 @@ static int mtk_usb_extcon_psy_init(struct mtk_extcon_info *extcon)
 
 #if defined ADAPT_CHARGER_V1
 #include <mt-plat/v1/charger_class.h>
-static struct charger_device *primary_charger;
-
+/*
+ * K259: get_charger_by_name() returns a device reference. Do not cache it:
+ * after the primary charger unbinds/rebinds a cached pointer is stale and
+ * its reference is leaked. Resolve on each transition and put on every exit.
+ */
 static int mtk_usb_extcon_set_vbus_v1(bool is_on)
 {
-	int ret, ret2;
+	struct charger_device *primary_charger;
+	int ret = 0, ret2;
 
+	primary_charger = get_charger_by_name("primary_chg");
 	if (!primary_charger) {
-		primary_charger = get_charger_by_name("primary_chg");
-		if (!primary_charger) {
-			pr_info("%s: get primary charger device failed\n", __func__);
-			return -ENODEV;
-		}
+		pr_info("%s: get primary charger device failed\n", __func__);
+		return -ENODEV;
 	}
 	pr_info("%s: is_on=%d\n", __func__, is_on);
 	if (is_on) {
 		ret = charger_dev_enable_otg(primary_charger, true);
 		if (ret) {
 			pr_err("%s: enable_otg(on) failed: %d\n", __func__, ret);
-			return ret;
+			goto out_put;
 		}
 		ret = charger_dev_set_boost_current_limit(primary_charger,
 							1500000);
@@ -296,16 +298,16 @@ static int mtk_usb_extcon_set_vbus_v1(bool is_on)
 			if (ret2)
 				pr_err("%s: OTG rollback failed: %d\n",
 				       __func__, ret2);
-			return ret;
+			goto out_put;
 		}
 	} else {
 		ret = charger_dev_enable_otg(primary_charger, false);
-		if (ret) {
+		if (ret)
 			pr_err("%s: enable_otg(off) failed: %d\n", __func__, ret);
-			return ret;
-		}
 	}
-	return 0;
+out_put:
+	put_device(&primary_charger->dev);
+	return ret;
 }
 #endif //ADAPT_CHARGER_V1
 
