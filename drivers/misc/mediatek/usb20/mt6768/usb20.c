@@ -353,43 +353,116 @@ static u32 cable_mode = CABLE_MODE_NORMAL;
 struct clk *musb_clk;
 struct clk *musb_clk_top_sel;
 struct clk *musb_clk_univpll3_d4;
-static struct regulator *reg_vusb;
-static struct regulator *reg_vio18;
-static struct regulator *reg_va12;
+/* K257: keep handle ownership and enable state distinct.  If
+ * regulator_disable() fails, the enable reference is still held by the
+ * regulator core; putting the handle would lose the only retry handle and
+ * leave the rail enabled without a consumer.  Keep both latched instead.
+ */
+struct mt_usb_regulator {
+	struct regulator *reg;
+	bool enabled;
+};
 
-static struct regulator *mt_usb_regulator_get_enable(struct device *dev,
-						      const char *name)
+static struct mt_usb_regulator reg_vusb;
+static struct mt_usb_regulator reg_vio18;
+static struct mt_usb_regulator reg_va12;
+
+static int mt_usb_regulator_disable_put(struct mt_usb_regulator *slot,
+					const char *name)
+{
+	int ret = 0;
+	int attempt;
+
+	if (!slot->reg)
+		return 0;
+
+	if (slot->enabled) {
+		for (attempt = 0; attempt < 3; attempt++) {
+			ret = regulator_disable(slot->reg);
+			if (!ret) {
+				slot->enabled = false;
+				break;
+			}
+			pr_err("K257 regulator_disable %s failed: %d attempt %d\n",
+			       name, ret, attempt + 1);
+			if (attempt < 2)
+				msleep(10);
+		}
+		if (slot->enabled) {
+			pr_err("K257 regulator_disable %s failed; keeping handle enabled\n",
+			       name);
+			return ret;
+		}
+	}
+
+	regulator_put(slot->reg);
+	slot->reg = NULL;
+	return 0;
+}
+
+static int mt_usb_regulator_get_enable(struct device *dev,
+				       struct mt_usb_regulator *slot,
+				       const char *name)
 {
 	struct regulator *reg;
 	int ret;
 
+	if (slot->reg) {
+		ret = mt_usb_regulator_disable_put(slot, name);
+		if (ret) {
+			pr_err("K257 %s old handle still enabled: %d\n", name, ret);
+			return ret;
+		}
+	}
+
 	reg = regulator_get(dev, name);
 	if (IS_ERR(reg)) {
-		pr_err("regulator_get %s failed: %ld\n", name, PTR_ERR(reg));
-		return NULL;
+		ret = PTR_ERR(reg);
+		if (ret == -ENODEV)
+			DBG(0, "K257 regulator %s not declared\n", name);
+		else
+			pr_err("K257 regulator_get %s failed: %d\n", name, ret);
+		return ret;
 	}
 	ret = regulator_enable(reg);
 	if (ret < 0) {
-		pr_err("regulator_enable %s failed: %d\n", name, ret);
+		pr_err("K257 regulator_enable %s failed: %d\n", name, ret);
 		regulator_put(reg);
-		return NULL;
+		return ret;
 	}
-	return reg;
+	slot->reg = reg;
+	slot->enabled = true;
+	return 0;
 }
 
-static void mt_usb_regulator_disable_put(struct regulator **regp,
-					 const char *name)
+static int mt_usb_regulator_get_enable_optional(struct device *dev,
+						 struct mt_usb_regulator *slot,
+						 const char *name)
 {
-	struct regulator *reg = *regp;
-	int ret;
+	int ret = mt_usb_regulator_get_enable(dev, slot, name);
 
-	if (!reg)
-		return;
-	*regp = NULL;
-	ret = regulator_disable(reg);
-	if (ret < 0)
-		pr_err("regulator_disable %s failed: %d\n", name, ret);
-	regulator_put(reg);
+	if (ret == -ENODEV) {
+		DBG(0, "K257 optional regulator %s absent\n", name);
+		return 0;
+	}
+	return ret;
+}
+
+static int mt_usb_regulator_cleanup_all(void)
+{
+	int ret = 0;
+	int r;
+
+	r = mt_usb_regulator_disable_put(&reg_va12, "va12");
+	if (r)
+		ret = r;
+	r = mt_usb_regulator_disable_put(&reg_vio18, "vio18");
+	if (r)
+		ret = r;
+	r = mt_usb_regulator_disable_put(&reg_vusb, "vusb");
+	if (r)
+		ret = r;
+	return ret;
 }
 #endif
 
@@ -1822,10 +1895,18 @@ static int __init mt_usb_init(struct musb *musb)
 		goto err_phy_power_on;
 
 #ifndef FPGA_PLATFORM
-	reg_vusb = mt_usb_regulator_get_enable(musb->controller, "vusb");
-	reg_vio18 = mt_usb_regulator_get_enable(musb->controller, "vio18");
-	reg_va12 = mt_usb_regulator_get_enable(musb->controller, "va12");
-
+	ret = mt_usb_regulator_get_enable_optional(musb->controller,
+						   &reg_vusb, "vusb");
+	if (ret)
+		goto err_regulators;
+	ret = mt_usb_regulator_get_enable_optional(musb->controller,
+						   &reg_vio18, "vio18");
+	if (ret)
+		goto err_regulators;
+	ret = mt_usb_regulator_get_enable_optional(musb->controller,
+						   &reg_va12, "va12");
+	if (ret)
+		goto err_regulators;
 #endif
 
 	/*ret = device_create_file(musb->controller, &dev_attr_cmode);*/
@@ -1868,6 +1949,13 @@ static int __init mt_usb_init(struct musb *musb)
 	musb->host_suspend = true;
 #endif
 	return 0;
+#ifndef FPGA_PLATFORM
+err_regulators:
+	/* Best-effort unwind; a failed disable keeps its handle latched. */
+	(void)mt_usb_regulator_cleanup_all();
+	if (glue->phy_mode != PHY_MODE_UART)
+		phy_power_off(glue->phy);
+#endif
 err_phy_power_on:
 	phy_exit(glue->phy);
 err_phy_init:
@@ -1877,6 +1965,8 @@ err_phy_init:
 
 static int mt_usb_exit(struct musb *musb)
 {
+	int ret = 0;
+
 	del_timer_sync(&musb->idle_timer);
 #ifdef CONFIG_USB_MTK_OTG
 	/* K246: stop switch works before draining host works, then flush st_wq. */
@@ -1888,12 +1978,10 @@ static int mt_usb_exit(struct musb *musb)
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);
 #ifndef FPGA_PLATFORM
-	mt_usb_regulator_disable_put(&reg_va12, "va12");
-	mt_usb_regulator_disable_put(&reg_vio18, "vio18");
-	mt_usb_regulator_disable_put(&reg_vusb, "vusb");
+	ret = mt_usb_regulator_cleanup_all();
 #endif
 	mt_usb_wakeup_cleanup(musb);
-	return 0;
+	return ret;
 }
 
 static void mt_usb_enable_clk(struct musb *musb)

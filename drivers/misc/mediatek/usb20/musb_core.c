@@ -2446,6 +2446,12 @@ static int musb_init_controller
 
 	status = musb_platform_init(musb);
 	/* pr_info("musb init controller after allocate\n"); */
+	/* K257: a failed platform init (including -EPROBE_DEFER from
+	 * regulator_get) must not reach platform_enable/qmu_init, and the
+	 * clock prepared above must be unprepared on this failure path.
+	 */
+	if (status < 0)
+		goto fail_prepare_clk;
 #ifdef CONFIG_OF
 	musb->xceiv->io_priv = ctrlp;
 #endif
@@ -2454,8 +2460,6 @@ static int musb_init_controller
 	musb_qmu_init(musb);
 #endif
 	/* usb_phy_recover(); */
-	if (status < 0)
-		goto fail1;
 
 	if (!musb->isr) {
 		status = -ENODEV;
@@ -2618,6 +2622,15 @@ fail2:
 	if (musb->irq_wake)
 		device_init_wakeup(dev, 0);
 	musb_platform_exit(musb);
+	/* K257: balance platform_enable() and prepare_clk() for failures
+	 * raised after platform_init() succeeded.
+	 */
+	musb_platform_disable(musb);
+	musb_platform_unprepare_clk(musb);
+	goto fail1;
+
+fail_prepare_clk:
+	musb_platform_unprepare_clk(musb);
 
 fail1:
 	DBG(0, "musb_init_controller failed with status %d\n", status);
