@@ -41,6 +41,7 @@ MODULE_LICENSE("GPL v2");
 struct device_node	*usb_node;
 static int		iddig_eint_num;
 static bool		iddig_inited;
+static bool		iddig_irq_registered;
 static ktime_t		ktime_start, ktime_end;
 static struct		regulator *reg_vbus;
 
@@ -414,7 +415,8 @@ static int host_plug_test_triggered;
 void switch_int_to_device(struct musb *musb)
 {
 	/* K249: never touch the IDDIG IRQ after iddig_int_exit(). */
-	if (READ_ONCE(iddig_inited) && iddig_eint_num > 0) {
+	if (READ_ONCE(iddig_inited) && READ_ONCE(iddig_irq_registered) &&
+	    iddig_eint_num > 0) {
 		irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_HIGH);
 		enable_irq(iddig_eint_num);
 	}
@@ -424,7 +426,8 @@ void switch_int_to_device(struct musb *musb)
 void switch_int_to_host(struct musb *musb)
 {
 	/* K249: never touch the IDDIG IRQ after iddig_int_exit(). */
-	if (READ_ONCE(iddig_inited) && iddig_eint_num > 0) {
+	if (READ_ONCE(iddig_inited) && READ_ONCE(iddig_irq_registered) &&
+	    iddig_eint_num > 0) {
 		irq_set_irq_type(iddig_eint_num, IRQF_TRIGGER_LOW);
 		enable_irq(iddig_eint_num);
 	}
@@ -710,10 +713,16 @@ static int otg_iddig_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct device_node *node = dev->of_node;
 
+	/* K250: probe must not request the same IDDIG IRQ twice. */
+	if (READ_ONCE(iddig_irq_registered))
+		return 0;
+
 	iddig_eint_num = irq_of_parse_and_map(node, 0);
 	DBG(0, "iddig_eint_num<%d>\n", iddig_eint_num);
-	if (iddig_eint_num < 0)
+	if (iddig_eint_num < 0) {
+		iddig_eint_num = 0;
 		return -ENODEV;
+	}
 
 	ret = request_irq(iddig_eint_num, mt_usb_ext_iddig_int,
 					IRQF_TRIGGER_LOW, "USB_IDDIG", NULL);
@@ -721,9 +730,12 @@ static int otg_iddig_probe(struct platform_device *pdev)
 		DBG(0,
 			"request EINT <%d> fail, ret<%d>\n",
 			iddig_eint_num, ret);
+		/* K250: failed request_irq leaves no owned IRQ to free. */
+		iddig_eint_num = 0;
 		return ret;
 	}
 
+	WRITE_ONCE(iddig_irq_registered, true);
 	return 0;
 }
 
@@ -759,13 +771,18 @@ static int iddig_int_init(void)
 
 static void iddig_int_exit(void)
 {
+	bool irq_registered;
+
 	/* K249: idempotent exit matching iddig_int_init(). */
 	if (!READ_ONCE(iddig_inited))
 		return;
 
+	irq_registered = READ_ONCE(iddig_irq_registered);
 	WRITE_ONCE(iddig_inited, false);
+	/* K250: only free an IRQ that request_irq() actually installed. */
+	WRITE_ONCE(iddig_irq_registered, false);
 	platform_driver_unregister(&otg_iddig_driver);
-	if (iddig_eint_num > 0) {
+	if (irq_registered && iddig_eint_num > 0) {
 		/* free_irq() also handles the handler-disabled IRQ depth. */
 		free_irq(iddig_eint_num, NULL);
 		iddig_eint_num = 0;
