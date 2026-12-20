@@ -264,9 +264,14 @@ static int mt_usb_extcon_register(struct otg_switch_mtk *otg_sx)
  */
 void mt_usb_mode_switch(struct musb *musb, int to_host)
 {
-	struct mt_usb_glue *glue =
-		container_of(&musb, struct mt_usb_glue, mtk_musb);
-	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
+	struct mt_usb_glue *glue;
+	struct otg_switch_mtk *otg_sx;
+
+	if (!musb || !musb->glue)
+		return;
+
+	glue = musb->glue;
+	otg_sx = &glue->otg_sx;
 
 	mutex_lock(&mt_usb_role_lock);
 	if (to_host) {
@@ -554,12 +559,15 @@ int mt_usb_otg_switch_init(struct mt_usb_glue *glue)
 	ret = sysfs_create_group(&mtk_musb->controller->kobj, &mt_usb_dr_group);
 	if (ret)
 		dev_info(mtk_musb->controller, "error creating sysfs attributes\n");
+	/* K254: sysfs attributes are optional; keep init going. */
+	ret = 0;
 
-#ifdef CONFIG_DEBUG_FS
-	if (otg_sx->manual_drd_enabled)
+#if defined(CONFIG_DEBUG_FS) && defined(CONFIG_PROC_FS)
+	if (otg_sx->manual_drd_enabled) {
 		musb_dr_debugfs_init(mtk_musb);
+	} else
 #endif
-	else if (otg_sx->role_sw_used)
+	if (otg_sx->role_sw_used)
 		ret = mt_usb_role_sw_register(otg_sx);
 	else
 		ret = mt_usb_extcon_register(otg_sx);
@@ -580,6 +588,9 @@ void mt_usb_otg_switch_exit(struct mt_usb_glue *glue)
 	WRITE_ONCE(otg_sx->switch_inited, false);
 	cancel_work_sync(&otg_sx->id_work);
 	cancel_work_sync(&otg_sx->vbus_work);
+#if defined(CONFIG_DEBUG_FS) && defined(CONFIG_PROC_FS)
+	musb_dr_debugfs_exit();
+#endif
 	usb_role_switch_unregister(otg_sx->role_sw);
 	otg_sx->role_sw = NULL;
 	if (mtk_musb) {

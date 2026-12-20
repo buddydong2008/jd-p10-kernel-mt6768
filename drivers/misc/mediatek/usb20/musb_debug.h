@@ -74,5 +74,6 @@ static inline int _dbg_level(unsigned int level)
 extern int musb_init_debugfs(struct musb *musb)  __attribute__((weak));
 extern void musb_exit_debugfs(struct musb *musb) __attribute__((weak));
 extern void musb_dr_debugfs_init(struct musb *musb);
+extern void musb_dr_debugfs_exit(void);
 
 #endif				/*  __MUSB_LINUX_DEBUG_H__ */

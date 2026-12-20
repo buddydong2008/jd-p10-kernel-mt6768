@@ -652,6 +652,18 @@ err1:
 	return ret;
 }
 
+void musb_dr_debugfs_exit(void)
+{
+	int idx = 0;
+
+	for (; idx < PROC_FILE_DR_NUM; idx++) {
+		if (proc_dr_files[idx]) {
+			proc_remove(proc_dr_files[idx]);
+			proc_dr_files[idx] = NULL;
+		}
+	}
+}
+
 void /* __init_or_exit */ musb_exit_debugfs(struct musb *musb)
 {
 	int idx = 0;
@@ -662,13 +674,19 @@ void /* __init_or_exit */ musb_exit_debugfs(struct musb *musb)
 			proc_files[idx] = NULL;
 		}
 	}
+
+	musb_dr_debugfs_exit();
 }
 
 static int musb_mode_show(struct seq_file *sf, void *unused)
 {
 	struct musb *musb = sf->private;
-	struct mt_usb_glue *glue =
-		container_of(&musb, struct mt_usb_glue, mtk_musb);
+	struct mt_usb_glue *glue = musb->glue;
+
+	if (!glue) {
+		seq_puts(sf, "current mode: unknown (no glue)\n");
+		return 0;
+	}
 
 	seq_printf(sf, "current mode: %s(%s drd)\n(echo device/host)\n",
 		   musb->is_host ? "host" : "device",
@@ -715,9 +733,14 @@ static const struct file_operations musb_mode_fops = {
 static int musb_vbus_show(struct seq_file *sf, void *unused)
 {
 	struct musb *musb = sf->private;
-	struct mt_usb_glue *glue =
-		container_of(&musb, struct mt_usb_glue, mtk_musb);
-	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
+	struct mt_usb_glue *glue = musb->glue;
+	struct otg_switch_mtk *otg_sx;
+
+	if (!glue) {
+		seq_puts(sf, "vbus state: unknown (no glue)\n");
+		return 0;
+	}
+	otg_sx = &glue->otg_sx;
 
 	seq_printf(sf, "vbus state: %s\n(echo on/off)\n",
 		   regulator_is_enabled(otg_sx->vbus) ? "on" : "off");
@@ -735,11 +758,15 @@ static ssize_t musb_vbus_write(struct file *file, const char __user *ubuf,
 {
 	struct seq_file *sf = file->private_data;
 	struct musb *musb = sf->private;
-	struct mt_usb_glue *glue =
-		container_of(&musb, struct mt_usb_glue, mtk_musb);
-	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
+	struct mt_usb_glue *glue;
+	struct otg_switch_mtk *otg_sx;
 	char buf[16];
 	bool enable;
+
+	if (!musb->glue)
+		return -ENODEV;
+	glue = musb->glue;
+	otg_sx = &glue->otg_sx;
 
 	if (copy_from_user(&buf, ubuf, min_t(size_t, sizeof(buf) - 1, count)))
 		return -EFAULT;
@@ -766,6 +793,7 @@ void musb_dr_debugfs_init(struct musb *musb)
 {
 	int idx = 0;
 
+	musb_dr_debugfs_exit();
 	proc_mkdir(PROC_DIR_MTK_USB, NULL);
 
 	proc_dr_files[idx++] = proc_create_data(PROC_FILE_MODE, 0644,
