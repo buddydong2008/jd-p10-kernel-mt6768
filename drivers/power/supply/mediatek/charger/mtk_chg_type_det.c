@@ -335,6 +335,7 @@ static int mt_charger_set_property(struct power_supply *psy,
 	enum power_supply_property psp, const union power_supply_propval *val)
 {
 	struct mt_charger *mtk_chg = power_supply_get_drvdata(psy);
+	struct charger_device *chg1_dev;
 	struct chg_type_info *cti;
 
 	pr_info("%s\n", __func__);
@@ -342,6 +343,12 @@ static int mt_charger_set_property(struct power_supply *psy,
 	if (!mtk_chg) {
 		pr_notice("%s: no mtk chg data\n", __func__);
 		return -EINVAL;
+	}
+
+	cti = mtk_chg->cti;
+	if (!cti) {
+		pr_notice("%s: chg_type_info not ready\n", __func__);
+		return -ENODEV;
 	}
 
 	switch (psp) {
@@ -353,8 +360,14 @@ static int mt_charger_set_property(struct power_supply *psy,
 		mtk_chg->chg_type = val->intval;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+		chg1_dev = get_charger_by_name("primary_chg");
+		if (!chg1_dev) {
+			chr_err("%s: primary charger not found\n", __func__);
+			return -ENODEV;
+		}
 		call_mode = val->intval*1000;
-		charger_dev_set_input_current(mtk_chg->chg1_dev, (u32)val->intval * 1000);
+		charger_dev_set_input_current(chg1_dev, (u32)val->intval * 1000);
+		put_device(&chg1_dev->dev);
 		break;
 	default:
 		return -EINVAL;
@@ -362,7 +375,6 @@ static int mt_charger_set_property(struct power_supply *psy,
 
 	dump_charger_name(mtk_chg->chg_type);
 
-	cti = mtk_chg->cti;
 	if (!cti->ignore_usb) {
 		/* usb */
 		if ((mtk_chg->chg_type == STANDARD_HOST) ||
@@ -563,19 +575,15 @@ static int fake_temp;
 static int mt_main_get_property(struct power_supply *psy,
 	enum power_supply_property psp, union power_supply_propval *val)
 {
-	struct mt_charger *mtk_chg = power_supply_get_drvdata(psy);
+	struct charger_device *chg1_dev;
 	int vts, tchg_min, tchg_max;
+	int ret = 0;
 	u32 input_current_now, ibat_6360;
 
-	if (!mtk_chg->chg1_dev) {
-		mtk_chg->chg1_dev = get_charger_by_name("primary_chg");
-		if (mtk_chg->chg1_dev)
-			chr_err("Found primary charger [%s]\n",
-				mtk_chg->chg1_dev->props.alias_name);
-		else {
-			chr_err("*** Error : can't find primary charger ***\n");
-			return 0;
-		}
+	chg1_dev = get_charger_by_name("primary_chg");
+	if (!chg1_dev) {
+		chr_err("*** Error : can't find primary charger ***\n");
+		return 0;
 	}
 
 	switch (psp) {
@@ -583,44 +591,46 @@ static int mt_main_get_property(struct power_supply *psy,
 		val->intval = POWER_SUPPLY_TYPE_MAINS;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_NOW:
-		charger_dev_get_charging_current(mtk_chg->chg1_dev, &input_current_now);
+		charger_dev_get_charging_current(chg1_dev, &input_current_now);
 		val->intval = input_current_now;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		charger_dev_get_adc(mtk_chg->chg1_dev, ADC_CHANNEL_IBAT, &ibat_6360, &ibat_6360);
+		charger_dev_get_adc(chg1_dev, ADC_CHANNEL_IBAT, &ibat_6360, &ibat_6360);
 		val->intval = -ibat_6360;
 		break;
 	case POWER_SUPPLY_PROP_TEMP_MAX:
-		charger_dev_get_temperature(mtk_chg->chg1_dev, &tchg_min, &tchg_max);
+		charger_dev_get_temperature(chg1_dev, &tchg_min, &tchg_max);
 		if (!fake_temp)
 			val->intval = tchg_max;
 		else
 			val->intval = fake_temp;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
-		charger_dev_get_charging_current(mtk_chg->chg1_dev, &input_current_now);
+		charger_dev_get_charging_current(chg1_dev, &input_current_now);
 		val->intval = input_current_now;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 		val->intval = 4450000;
 		break;
 	case POWER_SUPPLY_PROP_TEMP_MIN:
-		charger_dev_get_temperature(mtk_chg->chg1_dev, &tchg_min, &tchg_max);
+		charger_dev_get_temperature(chg1_dev, &tchg_min, &tchg_max);
 		val->intval = tchg_min;
 		break;
 	case POWER_SUPPLY_PROP_TEMP_CONNECT:
-		charger_dev_get_adc(mtk_chg->chg1_dev, ADC_CHANNEL_TS, &vts, &vts);
+		charger_dev_get_adc(chg1_dev, ADC_CHANNEL_TS, &vts, &vts);
 		val->intval = vts;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED:
-		charger_dev_get_input_current(mtk_chg->chg1_dev, &input_current_now);
+		charger_dev_get_input_current(chg1_dev, &input_current_now);
 		val->intval = input_current_now;
 		break;
 	default:
-		return -EINVAL;
+		ret = -EINVAL;
+		break;
 	}
 
-	return 0;
+	put_device(&chg1_dev->dev);
+	return ret;
 }
 
 static int mt_main_set_property(struct power_supply *psy,
@@ -1487,11 +1497,11 @@ err_no_mem:
 #endif
 err_usb_psy:
 #ifndef CONFIG_JD_P10_P0_SUPPLIES
-	power_supply_unregister(mt_chg->ac_psy);
+	power_supply_unregister(mt_chg->main_psy);
 #endif
 err_main_psy:
 #ifndef CONFIG_JD_P10_P0_SUPPLIES
-	power_supply_unregister(mt_chg->main_psy);
+	power_supply_unregister(mt_chg->ac_psy);
 #endif
 err_ac_psy:
 #ifndef CONFIG_JD_P10_P0_SUPPLIES
