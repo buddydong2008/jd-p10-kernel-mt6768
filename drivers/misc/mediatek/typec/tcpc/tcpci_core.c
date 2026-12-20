@@ -378,12 +378,20 @@ static void tcpc_device_release(struct device *dev)
 #endif /* CONFIG_USB_POWER_DELIVERY */
 	/* Un-init timer thread */
 	tcpci_timer_deinit(tcpc);
+	/* K261: drain queued non-blocking notify work before tcpc is freed */
+	if (tcpc->evt_wq) {
+		destroy_workqueue(tcpc->evt_wq);
+		tcpc->evt_wq = NULL;
+	}
 	/* Un-init Mutex */
 	/* Do initialization */
 }
 
 static void tcpc_init_work(struct work_struct *work);
 static void tcpc_event_init_work(struct work_struct *work);
+#ifdef CONFIG_USB_PD_REV30
+static void bat_update_work_func(struct work_struct *work);
+#endif /* CONFIG_USB_PD_REV30 */
 
 struct tcpc_device *tcpc_device_register(struct device *parent,
 	struct tcpc_desc *tcpc_desc, struct tcpc_ops *ops, void *drv_data)
@@ -399,6 +407,10 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 	}
 
 	tcpc->evt_wq = alloc_ordered_workqueue("%s", 0, tcpc_desc->name);
+	if (!tcpc->evt_wq) {
+		pr_err("%s : allocate evt_wq failed\n", __func__);
+		return NULL;
+	}
 	for (i = 0; i < TCP_NOTIFY_IDX_NR; i++)
 		srcu_init_notifier_head(&tcpc->evt_nh[i]);
 
@@ -428,12 +440,18 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 
 	ret = device_register(&tcpc->dev);
 	if (ret) {
-		kfree(tcpc);
+		/* K261: tcpc is devm-managed; only release the workqueue */
+		destroy_workqueue(tcpc->evt_wq);
+		tcpc->evt_wq = NULL;
 		return ERR_PTR(ret);
 	}
 
 	INIT_DELAYED_WORK(&tcpc->init_work, tcpc_init_work);
 	INIT_DELAYED_WORK(&tcpc->event_init_work, tcpc_event_init_work);
+#ifdef CONFIG_USB_PD_REV30
+	INIT_DELAYED_WORK(&tcpc->bat_update_work, bat_update_work_func);
+	tcpc->bat_nb_registered = false;
+#endif /* CONFIG_USB_PD_REV30 */
 
 	/* If system support "WAKE_LOCK_IDLE",
 	 * please use it instead of "WAKE_LOCK_SUSPEND"
@@ -549,8 +567,14 @@ static void tcpc_event_init_work(struct work_struct *work)
 	int retval;
 #endif /* CONFIG_USB_PD_REV30 */
 
+	if (tcpc->pd_inited_flag) {
+		TCPC_INFO("%s already initialized\n", __func__);
+		return;
+	}
+
 	tcpci_lock_typec(tcpc);
-	tcpci_event_init(tcpc);
+	if (!tcpc->event_task)
+		tcpci_event_init(tcpc);
 #ifdef CONFIG_USB_PD_WAIT_BC12
 #ifdef ADAPT_CHARGER_V1
 	tcpc->chg_psy = power_supply_get_by_name("charger");
@@ -572,7 +596,7 @@ static void tcpc_event_init_work(struct work_struct *work)
 	tcpci_unlock_typec(tcpc);
 
 #ifdef CONFIG_USB_PD_REV30
-	INIT_DELAYED_WORK(&tcpc->bat_update_work, bat_update_work_func);
+	/* K261: bat_update_work is initialized in tcpc_device_register() */
 	tcpc->bat_psy = power_supply_get_by_name("battery");
 	if (!tcpc->bat_psy) {
 		TCPC_ERR("%s get battery psy fail\n", __func__);
@@ -583,8 +607,11 @@ static void tcpc_event_init_work(struct work_struct *work)
 	tcpc->bat_nb.notifier_call = bat_nb_call_func;
 	tcpc->bat_nb.priority = 0;
 	retval = power_supply_reg_notifier(&tcpc->bat_nb);
-	if (retval < 0)
+	if (retval < 0) {
 		pr_err("%s register power supply notifier fail\n", __func__);
+	} else {
+		tcpc->bat_nb_registered = true;
+	}
 #endif /* CONFIG_USB_PD_REV30 */
 
 #endif /* CONFIG_USB_POWER_DELIVERY */
@@ -817,6 +844,17 @@ void tcpc_device_unregister(struct device *dev, struct tcpc_device *tcpc)
 {
 	if (!tcpc)
 		return;
+
+	/* K261: cancel deferred tcpc work before unregistering the device */
+	cancel_delayed_work_sync(&tcpc->init_work);
+	cancel_delayed_work_sync(&tcpc->event_init_work);
+#ifdef CONFIG_USB_PD_REV30
+	if (tcpc->bat_nb_registered) {
+		power_supply_unreg_notifier(&tcpc->bat_nb);
+		tcpc->bat_nb_registered = false;
+	}
+	cancel_delayed_work_sync(&tcpc->bat_update_work);
+#endif /* CONFIG_USB_PD_REV30 */
 
 	tcpc_typec_deinit(tcpc);
 

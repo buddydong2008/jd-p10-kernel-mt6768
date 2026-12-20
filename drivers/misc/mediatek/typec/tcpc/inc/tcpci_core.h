@@ -479,6 +479,7 @@ struct tcpc_device {
 	struct notifier_block bat_nb;
 	struct delayed_work bat_update_work;
 	struct power_supply *bat_psy;
+	bool bat_nb_registered; /* K261 */
 	uint8_t charging_status;
 	int bat_soc;
 #endif /* CONFIG_USB_PD_REV30 */

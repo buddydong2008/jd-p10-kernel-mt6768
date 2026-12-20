@@ -57,6 +57,11 @@ static int tcpc_check_notify_time(struct tcpc_device *tcpc,
 	tn_work->type = type;
 	tn_work->state = state;
 
+	if (!tcpc->evt_wq) {
+		kfree(tn_work);
+		return -ENODEV;
+	}
+
 	return queue_work(tcpc->evt_wq, &tn_work->work) ? 0 : -EAGAIN;
 }
 #else
