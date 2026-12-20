@@ -1338,9 +1338,19 @@ static int init_sysfs(struct device *dev)
 	return 0;
 
 out_unreg:
-	for (; attr >= mt_usb_attributes; attr--)
+	while (attr > mt_usb_attributes) {
+		attr--;
 		device_remove_file(dev, *attr);
+	}
 	return rc;
+}
+
+static void mt_usb_remove_sysfs(struct device *dev)
+{
+	struct device_attribute **attr;
+
+	for (attr = mt_usb_attributes; *attr; attr++)
+		device_remove_file(dev, *attr);
 }
 #endif
 
@@ -1935,6 +1945,13 @@ static int mt_usb_probe(struct platform_device *pdev)
 	struct otg_switch_mtk *otg_sx;
 #endif
 	int ret = -ENOMEM;
+#ifndef FPGA_PLATFORM
+	bool sysfs_inited = false;
+#endif
+#if defined(CONFIG_MTK_BASE_POWER) && !defined(FPGA_PLATFORM)
+	bool hal_dpidle_registered = false;
+#endif
+	bool hal_disconnect_registered = false;
 
 	/* K252: one glue per controller; never overwrite a live pointer. */
 	if (glue) {
@@ -2054,9 +2071,11 @@ static int mt_usb_probe(struct platform_device *pdev)
 #ifndef FPGA_PLATFORM
 #if defined(CONFIG_MTK_BASE_POWER)
 	register_usb_hal_dpidle_request(usb_dpidle_request);
+	hal_dpidle_registered = true;
 #endif
 #endif
 	register_usb_hal_disconnect_check(trigger_disconnect_check_work);
+	hal_disconnect_registered = true;
 
 	INIT_DELAYED_WORK(&idle_work, do_idle_work);
 
@@ -2091,6 +2110,7 @@ static int mt_usb_probe(struct platform_device *pdev)
 		DBG(0, "failed to init_sysfs\n");
 		goto err_put_glue;
 	}
+	sysfs_inited = true;
 #ifdef CONFIG_USB_MTK_OTG
 	pdata->dr_mode = usb_get_dr_mode(&pdev->dev);
 #else
@@ -2154,6 +2174,19 @@ static int mt_usb_probe(struct platform_device *pdev)
 	return 0;
 
 err_put_glue:
+	/* K253: unwind every probe side effect registered above this label. */
+	if (hal_disconnect_registered)
+		register_usb_hal_disconnect_check(NULL);
+#if defined(CONFIG_MTK_BASE_POWER) && !defined(FPGA_PLATFORM)
+	if (hal_dpidle_registered)
+		register_usb_hal_dpidle_request(NULL);
+#endif
+#ifndef FPGA_PLATFORM
+	if (sysfs_inited)
+		mt_usb_remove_sysfs(&pdev->dev);
+#endif
+	if (platform_get_drvdata(pdev) == glue)
+		platform_set_drvdata(pdev, NULL);
 	/* K252: musb_pdev was never added (or add failed); drop one reference. */
 	platform_device_put(musb_pdev);
 	if (glue->usb_phy && !IS_ERR(glue->usb_phy))
@@ -2167,8 +2200,23 @@ err0:
 static int mt_usb_remove(struct platform_device *pdev)
 {
 	struct mt_usb_glue *g = platform_get_drvdata(pdev);
-	struct platform_device *usb_phy = g->usb_phy;
+	struct platform_device *usb_phy;
 
+	/* K253: removal is idempotent even if drvdata was already cleared. */
+	if (!g) {
+		dev_warn(&pdev->dev, "K253: remove with no glue drvdata\n");
+		return 0;
+	}
+	usb_phy = g->usb_phy;
+
+	/* K253: stop external HAL callbacks before tearing down musb/sysfs. */
+	register_usb_hal_disconnect_check(NULL);
+#if defined(CONFIG_MTK_BASE_POWER) && !defined(FPGA_PLATFORM)
+	register_usb_hal_dpidle_request(NULL);
+#endif
+#ifndef FPGA_PLATFORM
+	mt_usb_remove_sysfs(&pdev->dev);
+#endif
 	platform_device_unregister(g->musb_pdev);
 	usb_phy_generic_unregister(usb_phy);
 	kfree(g);
