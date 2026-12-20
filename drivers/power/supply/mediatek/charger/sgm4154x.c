@@ -1420,6 +1420,10 @@ static DEVICE_ATTR(p0_limits, 0400, p0_limits_show, NULL);
 
 static void sgm_remove_snapshot(void *dev)
 {
+	struct sgm4154x *sgm = dev_get_drvdata(dev);
+
+	/* Devres actions run LIFO: this must run before sgm_unregister frees
+	 * sgm->chg. Drop all sysfs users, then clear the stale pointer. */
 #ifdef CONFIG_JD_P10_PORT_OBSERVE
 	device_remove_file(dev, &dev_attr_p0_limits);
 #endif
@@ -1431,6 +1435,8 @@ static void sgm_remove_snapshot(void *dev)
 	device_remove_file(dev, &dev_attr_p0_irqs);
 	device_remove_file(dev, &dev_attr_p0_history);
 	device_remove_file(dev, &dev_attr_p0_snapshot);
+	if (sgm)
+		sgm->chg = NULL;
 }
 
 static irqreturn_t sgm_irq(int irq, void *data)
@@ -1563,6 +1569,18 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 #endif
 	sgm_capture(sgm, false);
 	i2c_set_clientdata(client, sgm);
+
+	/* Publish the primary only after the IRQ and supply are ready. Register
+	 * its devres unregister action before creating non-devm sysfs files so
+	 * the LIFO teardown removes sysfs first and unregisters charger last. */
+	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,
+					   &sgm_props);
+	if (IS_ERR(sgm->chg))
+		return PTR_ERR(sgm->chg);
+	ret = devm_add_action_or_reset(dev, sgm_unregister, sgm->chg);
+	if (ret)
+		return ret;
+
 	ret = device_create_file(dev, &dev_attr_p0_snapshot);
 	if (ret)
 		return ret;
@@ -1587,15 +1605,6 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (ret)
 		dev_warn(dev, "p0_limits unavailable: %d\n", ret);
 #endif
-
-	/* Publish the primary only after the IRQ and supply are ready. */
-	sgm->chg = charger_device_register("primary_chg", dev, sgm, &sgm_ops,
-					   &sgm_props);
-	if (IS_ERR(sgm->chg))
-		return PTR_ERR(sgm->chg);
-	ret = devm_add_action_or_reset(dev, sgm_unregister, sgm->chg);
-	if (ret)
-		return ret;
 
 #ifdef CONFIG_JD_P10_CHG_DIAG
 	ret = device_create_file(dev, &dev_attr_p0_ctrl);
