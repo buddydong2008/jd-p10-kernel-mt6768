@@ -9,6 +9,7 @@
 
 #include <linux/of_platform.h>
 #include <linux/workqueue.h>
+#include <linux/mutex.h>
 
 #include <usb20.h>
 #include "musb_dr.h"
@@ -23,6 +24,9 @@
 #endif
 
 #define USB2_PORT 2
+
+/* K244: serialize role/mailbox drivers and cmode_store. */
+static DEFINE_MUTEX(mt_usb_role_lock);
 
 enum mt_usb_vbus_id_state {
 	MUSB_ID_FLOAT = 1,
@@ -99,7 +103,7 @@ static void mt_usb_gadget_disconnect(struct musb *musb)
  * switch to host: -> MUSB_VBUS_OFF --> MUSB_ID_GROUND
  * switch to device: -> MUSB_ID_FLOAT --> MUSB_VBUS_VALID
  */
-static void mt_usb_set_mailbox(struct otg_switch_mtk *otg_sx,
+static void __mt_usb_set_mailbox(struct otg_switch_mtk *otg_sx,
 	enum mt_usb_vbus_id_state status)
 {
 	struct mt_usb_glue *glue =
@@ -147,6 +151,14 @@ static void mt_usb_set_mailbox(struct otg_switch_mtk *otg_sx,
 	default:
 		dev_err(musb->controller, "invalid state\n");
 	}
+}
+
+static void mt_usb_set_mailbox(struct otg_switch_mtk *otg_sx,
+		enum mt_usb_vbus_id_state status)
+{
+	mutex_lock(&mt_usb_role_lock);
+	__mt_usb_set_mailbox(otg_sx, status);
+	mutex_unlock(&mt_usb_role_lock);
 }
 
 static void mt_usb_id_work(struct work_struct *work)
@@ -252,17 +264,19 @@ void mt_usb_mode_switch(struct musb *musb, int to_host)
 		container_of(&musb, struct mt_usb_glue, mtk_musb);
 	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
 
+	mutex_lock(&mt_usb_role_lock);
 	if (to_host) {
-		mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
-		mt_usb_set_mailbox(otg_sx, MUSB_ID_GROUND);
+		__mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
+		__mt_usb_set_mailbox(otg_sx, MUSB_ID_GROUND);
 	} else {
-		mt_usb_set_mailbox(otg_sx, MUSB_ID_FLOAT);
-		mt_usb_set_mailbox(otg_sx, MUSB_VBUS_VALID);
+		__mt_usb_set_mailbox(otg_sx, MUSB_ID_FLOAT);
+		__mt_usb_set_mailbox(otg_sx, MUSB_VBUS_VALID);
 	}
+	mutex_unlock(&mt_usb_role_lock);
 }
 EXPORT_SYMBOL(mt_usb_mode_switch);
 
-static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
+static int __mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 {
 	struct mt_usb_glue *glue = dev_get_drvdata(dev);
 	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
@@ -290,7 +304,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	      (otg_sx->sw_state & MUSB_ID_GROUND))) ||
 	    (role == USB_ROLE_HOST && otg_sx->latest_role == USB_ROLE_DEVICE)) {
 		DBG(0, "force USB_ROLE_NONE transit state.\n");
-		mt_usb_role_sx_set(dev, USB_ROLE_NONE);
+		__mt_usb_role_sx_set(dev, USB_ROLE_NONE);
 	}
 
 	otg_sx->latest_role = role;
@@ -319,7 +333,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 	in_uart_mode = usb_phy_check_in_uart_mode();
 	if (in_uart_mode) {
 		DBG(0, "At UART mode. Switch to USB is not support\n");
-		mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
+		__mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
 		phy_set_mode(glue->phy, PHY_MODE_INVALID);
 		return 0;
 	}
@@ -335,9 +349,9 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 			phy_set_mode(glue->phy, PHY_MODE_USB_DEVICE);
 #endif
 			phy_power_on(glue->phy);
-			mt_usb_set_mailbox(otg_sx, MUSB_VBUS_VALID);
+			__mt_usb_set_mailbox(otg_sx, MUSB_VBUS_VALID);
 		} else {
-			mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
+			__mt_usb_set_mailbox(otg_sx, MUSB_VBUS_OFF);
 			dev_info(dev, "%s: if vbus_event false\n", __func__);
 			phy_power_off(glue->phy);
 		}
@@ -350,7 +364,7 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 			phy_power_on(glue->phy);
 
 			/* PHY mode will be set in host_connect work */
-			mt_usb_set_mailbox(otg_sx, MUSB_ID_GROUND);
+			__mt_usb_set_mailbox(otg_sx, MUSB_ID_GROUND);
 		} else {
 			/*
 			 * add this for reduce boot 200ms
@@ -362,12 +376,22 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
 				first_init = false;
 
 			/* PHY mode will be set in host_disconnect work */
-			mt_usb_set_mailbox(otg_sx, MUSB_ID_FLOAT);
+			__mt_usb_set_mailbox(otg_sx, MUSB_ID_FLOAT);
 			phy_power_off(glue->phy);
 		}
 	}
 
 	return 0;
+}
+
+static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
+{
+	int ret;
+
+	mutex_lock(&mt_usb_role_lock);
+	ret = __mt_usb_role_sx_set(dev, role);
+	mutex_unlock(&mt_usb_role_lock);
+	return ret;
 }
 
 static enum usb_role mt_usb_role_sx_get(struct device *dev)
@@ -376,10 +400,13 @@ static enum usb_role mt_usb_role_sx_get(struct device *dev)
 	struct musb *musb = glue->mtk_musb;
 	enum usb_role role;
 
+	mutex_lock(&mt_usb_role_lock);
 	if (jd_p10_device_only() && !musb->is_host &&
 	    !(glue->otg_sx.sw_state & MUSB_VBUS_VALID))
-		return USB_ROLE_NONE;
-	role = musb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+		role = USB_ROLE_NONE;
+	else
+		role = musb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+	mutex_unlock(&mt_usb_role_lock);
 
 	return role;
 }
@@ -424,16 +451,23 @@ static ssize_t cmode_store(struct device *dev,
 {
 	struct musb *mtk_musb = dev_get_drvdata(dev);
 	struct otg_switch_mtk *otg_sx = mtk_musb->otg_sx;
-	enum usb_role role = otg_sx->latest_role;
 
 	/* note: can't use container_of() by mtk_musb glue, use otg_sx here */
 	struct mt_usb_glue *glue =
 		container_of(otg_sx, struct mt_usb_glue, otg_sx);
+	enum usb_role role;
 	int mode;
 
 	if (kstrtoint(buf, 10, &mode))
 		return -EINVAL;
+	if (mode != MUSB_DR_OPERATION_NONE &&
+	    mode != MUSB_DR_OPERATION_NORMAL &&
+	    mode != MUSB_DR_OPERATION_HOST &&
+	    mode != MUSB_DR_OPERATION_DEVICE)
+		return -EINVAL;
 
+	mutex_lock(&mt_usb_role_lock);
+	role = otg_sx->latest_role;
 	dev_info(dev, "store cmode %d op_mode %d\n", mode, otg_sx->op_mode);
 
 	if (otg_sx->op_mode != mode) {
@@ -451,18 +485,17 @@ static ssize_t cmode_store(struct device *dev,
 		case MUSB_DR_OPERATION_DEVICE:
 			otg_sx->latest_role = USB_ROLE_DEVICE;
 			break;
-		default:
-			return -EINVAL;
 		}
 		/* switch operation mode to normal temporarily */
 		otg_sx->op_mode = MUSB_DR_OPERATION_NORMAL;
-		/* switch usb role */
-		mt_usb_role_sx_set(glue->dev, otg_sx->latest_role);
+		/* switch usb role (already hold mt_usb_role_lock) */
+		__mt_usb_role_sx_set(glue->dev, otg_sx->latest_role);
 		/* update operation mode */
 		otg_sx->op_mode = mode;
 		/* restore role */
 		otg_sx->latest_role = role;
 	}
+	mutex_unlock(&mt_usb_role_lock);
 
 	return count;
 }

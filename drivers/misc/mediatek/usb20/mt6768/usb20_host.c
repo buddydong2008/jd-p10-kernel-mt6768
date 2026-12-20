@@ -539,6 +539,14 @@ static irqreturn_t mt_usb_ext_iddig_int(int irq, void *dev_id)
 {
 	iddig_cnt++;
 
+	/* K244: when TCPC/typec owns the host role, IDDIG must not queue
+	 * independent host work behind the role mutex. Mask the IRQ once. */
+	if (typec_control) {
+		DBG(0, "typec_control=1, ignore iddig irq\n");
+		disable_irq_nosync(iddig_eint_num);
+		return IRQ_HANDLED;
+	}
+
 	iddig_req_host = !iddig_req_host;
 	DBG(0, "id pin assert, %s\n", iddig_req_host ?
 			"connect" : "disconnect");
