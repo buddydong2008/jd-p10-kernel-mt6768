@@ -790,6 +790,10 @@ void trigger_disconnect_check_work(void)
 {
 	static int inited;
 
+#ifdef CONFIG_USB_MTK_OTG
+	if (mt_usb_host_work_exiting())
+		return;
+#endif
 	if (!inited) {
 		INIT_DELAYED_WORK(&disconnect_check_work,
 			do_disconnect_check_work);
@@ -924,6 +928,12 @@ static void issue_connection_work(int ops)
 		DBG(0, "mtk_musb = NULL\n");
 		return;
 	}
+#ifdef CONFIG_USB_MTK_OTG
+	if (mt_usb_host_work_exiting()) {
+		DBG(0, "usb teardown active, drop connection ops<%d>\n", ops);
+		return;
+	}
+#endif
 	/* create and prepare worker */
 	work = kzalloc(sizeof(struct mt_usb_work), GFP_ATOMIC);
 	if (!work) {
@@ -1843,6 +1853,8 @@ static int mt_usb_exit(struct musb *musb)
 #endif
 #ifdef CONFIG_USB_MTK_OTG
 	mt_usb_otg_exit(musb);
+	if (musb->st_wq)
+		flush_workqueue(musb->st_wq);
 #endif
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);

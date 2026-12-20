@@ -28,6 +28,7 @@
 #include <linux/workqueue.h>
 #include <linux/mutex.h>
 #include <linux/phy/phy.h>
+#include <linux/spinlock.h>
 
 #ifdef CONFIG_MTK_MUSB_PHY
 #include <usb20_phy.h>
@@ -185,9 +186,38 @@ static bool typec_req_host;
 static bool iddig_req_host;
 
 static void do_host_work(struct work_struct *data);
+static DEFINE_SPINLOCK(host_work_lock);
+static LIST_HEAD(host_work_list);
+static bool host_work_exiting;
+static bool host_work_ready;
+
+bool mt_usb_host_work_exiting(void)
+{
+	return READ_ONCE(host_work_exiting);
+}
+EXPORT_SYMBOL(mt_usb_host_work_exiting);
+
+static void host_work_finish(struct mt_usb_work *work)
+{
+	unsigned long flags;
+	bool free_work = true;
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	if (work->teardown_owned) {
+		free_work = false;
+	} else {
+		list_del_init(&work->list);
+	}
+	spin_unlock_irqrestore(&host_work_lock, flags);
+
+	if (free_work)
+		kfree(work);
+}
+
 static void issue_host_work(int ops, int delay, bool on_st)
 {
 	struct mt_usb_work *work;
+	unsigned long flags;
 
 	if (!mtk_musb) {
 		DBG(0, "mtk_musb = NULL\n");
@@ -202,6 +232,16 @@ static void issue_host_work(int ops, int delay, bool on_st)
 	}
 	work->ops = ops;
 	INIT_DELAYED_WORK(&work->dwork, do_host_work);
+	INIT_LIST_HEAD(&work->list);
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	if (host_work_exiting) {
+		spin_unlock_irqrestore(&host_work_lock, flags);
+		DBG(0, "host work exiting, drop ops<%d>\n", ops);
+		kfree(work);
+		return;
+	}
+	list_add_tail(&work->list, &host_work_list);
 
 	/* issue connection work */
 	DBG(0, "issue work, ops<%d>, delay<%d>, on_st<%d>\n",
@@ -213,6 +253,7 @@ static void issue_host_work(int ops, int delay, bool on_st)
 	else
 		schedule_delayed_work(&work->dwork,
 					msecs_to_jiffies(delay));
+	spin_unlock_irqrestore(&host_work_lock, flags);
 }
 
 #ifdef CONFIG_MTK_REVERSE_CHG_ENABLE
@@ -282,6 +323,32 @@ void musb_session_restart(struct musb *musb)
 EXPORT_SYMBOL(musb_session_restart);
 
 static struct delayed_work host_plug_test_work;
+static void host_work_teardown(void)
+{
+	LIST_HEAD(local);
+	struct mt_usb_work *work, *tmp;
+	unsigned long flags;
+
+	if (!host_work_ready)
+		return;
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	host_work_exiting = true;
+	list_splice_init(&host_work_list, &local);
+	list_for_each_entry(work, &local, list)
+		work->teardown_owned = true;
+	spin_unlock_irqrestore(&host_work_lock, flags);
+
+	/* Stop the test loop first: it may otherwise spawn more host work. */
+	cancel_delayed_work_sync(&host_plug_test_work);
+
+	list_for_each_entry_safe(work, tmp, &local, list) {
+		cancel_delayed_work_sync(&work->dwork);
+		list_del_init(&work->list);
+		kfree(work);
+	}
+}
+
 int host_plug_test_enable; /* default disable */
 module_param(host_plug_test_enable, int, 0644);
 int host_plug_in_test_period_ms = 5000;
@@ -331,6 +398,8 @@ static void do_host_plug_test_work(struct work_struct *data)
 
 	host_on  = 1;
 	while (1) {
+		if (READ_ONCE(host_work_exiting))
+			break;
 		if (!musb_is_host() && host_on) {
 			DBG(0, "about to exit");
 			break;
@@ -367,7 +436,8 @@ static void do_host_plug_test_work(struct work_struct *data)
 	}
 
 	/* wait host_work done */
-	msleep(1000);
+	if (!READ_ONCE(host_work_exiting))
+		msleep(1000);
 	host_plug_test_triggered = 0;
 	__pm_relax(host_test_wakelock);
 	DBG(0, "END\n");
@@ -387,12 +457,19 @@ static void do_host_work(struct work_struct *data)
 		container_of(data, struct mt_usb_work, dwork.work);
 	struct mt_usb_glue *glue = mtk_musb->glue;
 
+	if (READ_ONCE(host_work_exiting)) {
+		DBG(0, "host work exiting, skip ops<%d>\n", work->ops);
+		host_work_finish(work);
+		return;
+	}
+
 	/*
 	 * kernel_init_done should be set in
 	 * early-init stage through init.$platform.usb.rc
 	 */
 	while (!inited && !kernel_init_done &&
-		   !mtk_musb->is_ready && !timeout) {
+		   !mtk_musb->is_ready && !timeout &&
+		   !READ_ONCE(host_work_exiting)) {
 		ktime_end = ktime_get();
 		diff_time = ktime_to_ms(ktime_sub(ktime_end, ktime_start));
 
@@ -409,6 +486,13 @@ static void do_host_work(struct work_struct *data)
 			timeout = 1;
 		}
 		msleep(ID_PIN_WORK_RECHECK_TIME);
+	}
+
+	if (READ_ONCE(host_work_exiting)) {
+		DBG(0, "host work exiting after wait, skip ops<%d>\n",
+			work->ops);
+		host_work_finish(work);
+		return;
 	}
 
 	if (!inited) {
@@ -532,7 +616,7 @@ static void do_host_work(struct work_struct *data)
 		usb_prepare_clock(false);
 	}
 	/* free mt_usb_work */
-	kfree(work);
+	host_work_finish(work);
 }
 
 static irqreturn_t mt_usb_ext_iddig_int(int irq, void *dev_id)
@@ -612,9 +696,15 @@ static int iddig_int_init(void)
 
 void mt_usb_otg_init(struct musb *musb)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	host_work_exiting = false;
+	spin_unlock_irqrestore(&host_work_lock, flags);
 
 	/* test */
 	INIT_DELAYED_WORK(&host_plug_test_work, do_host_plug_test_work);
+	host_work_ready = true;
 	ktime_start = ktime_get();
 
 	/* CONNECTION MANAGEMENT*/
@@ -638,6 +728,7 @@ EXPORT_SYMBOL(mt_usb_otg_init);
 void mt_usb_otg_exit(struct musb *musb)
 {
 	DBG(0, "OTG disable vbus\n");
+	host_work_teardown();
 }
 EXPORT_SYMBOL(mt_usb_otg_exit);
 

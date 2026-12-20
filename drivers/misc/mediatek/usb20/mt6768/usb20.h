@@ -11,11 +11,14 @@
 #endif
 
 #include <linux/interrupt.h>
+#include <linux/list.h>
 #include <musb.h>
 
 struct mt_usb_work {
 	struct delayed_work dwork;
 	int ops;
+	struct list_head list;
+	bool teardown_owned;
 };
 
 /* ToDo: should be moved to glue */
@@ -46,6 +49,9 @@ extern struct mt_usb_glue *glue;
 #define glue_to_musb(g)         platform_get_drvdata(g->musb)
 
 extern int kernel_init_done;
+#ifdef CONFIG_USB_MTK_OTG
+extern bool mt_usb_host_work_exiting(void);
+#endif
 
 extern unsigned int upmu_get_rgs_chrdet(void);
 extern bool upmu_is_chr_det(void);
