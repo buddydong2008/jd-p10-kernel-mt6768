@@ -2342,13 +2342,21 @@ static void musb_free(struct musb *musb)
 		dma_controller_destroy(c);
 	}
 
-	usb_put_hcd(musb_to_hcd(musb));
-
-	/* K246: flush_workqueue() at platform exit drained st_wq; free it now. */
+	/* K246: flush_workqueue() at platform exit drained st_wq; free it now.
+	 * K251: musb is embedded in hcd private storage (hcd_to_musb); usb_put_hcd()
+	 * may kfree() it immediately, so destroy the workqueue and drop the global
+	 * pointer BEFORE usb_put_hcd(). Never dereference musb afterwards.
+	 */
 	if (musb->st_wq) {
 		destroy_workqueue(musb->st_wq);
 		musb->st_wq = NULL;
 	}
+
+	/* K251: late helpers check !mtk_musb; clear it while glue is still valid. */
+	if (mtk_musb == musb)
+		mtk_musb = NULL;
+
+	usb_put_hcd(musb_to_hcd(musb));
 }
 
 /*
