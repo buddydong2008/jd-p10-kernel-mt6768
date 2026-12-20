@@ -193,6 +193,8 @@ static int mt_usb_id_notifier(struct notifier_block *nb,
 	struct otg_switch_mtk *otg_sx =
 		container_of(nb, struct otg_switch_mtk, id_nb);
 
+	if (!READ_ONCE(otg_sx->switch_inited))
+		return NOTIFY_DONE;
 	otg_sx->id_event = event;
 	schedule_work(&otg_sx->id_work);
 
@@ -205,6 +207,8 @@ static int mt_usb_vbus_notifier(struct notifier_block *nb,
 	struct otg_switch_mtk *otg_sx =
 		container_of(nb, struct otg_switch_mtk, vbus_nb);
 
+	if (!READ_ONCE(otg_sx->switch_inited))
+		return NOTIFY_DONE;
 	otg_sx->vbus_event = event;
 	schedule_work(&otg_sx->vbus_work);
 
@@ -526,6 +530,11 @@ int mt_usb_otg_switch_init(struct mt_usb_glue *glue)
 	struct musb *mtk_musb = glue->mtk_musb;
 	int ret = 0;
 
+	if (READ_ONCE(otg_sx->switch_inited)) {
+		dev_warn(mtk_musb->controller, "K246 switch already initialized\n");
+		return 0;
+	}
+
 	/* we need to keep otg_sx here for cmode operations */
 	mtk_musb->otg_sx = otg_sx;
 
@@ -538,6 +547,9 @@ int mt_usb_otg_switch_init(struct mt_usb_glue *glue)
 
 	/* initial operation mode */
 	otg_sx->op_mode = MUSB_DR_OPERATION_NORMAL;
+
+	/* K246: mark initialized before any registration can fail. */
+	WRITE_ONCE(otg_sx->switch_inited, true);
 
 	ret = sysfs_create_group(&mtk_musb->controller->kobj, &mt_usb_dr_group);
 	if (ret)
@@ -561,8 +573,18 @@ void mt_usb_otg_switch_exit(struct mt_usb_glue *glue)
 	struct otg_switch_mtk *otg_sx = &glue->otg_sx;
 	struct musb *mtk_musb = glue->mtk_musb;
 
+	/* K246: idempotent teardown; ignore calls before init or after exit. */
+	if (!READ_ONCE(otg_sx->switch_inited))
+		return;
+
+	WRITE_ONCE(otg_sx->switch_inited, false);
 	cancel_work_sync(&otg_sx->id_work);
 	cancel_work_sync(&otg_sx->vbus_work);
 	usb_role_switch_unregister(otg_sx->role_sw);
-	sysfs_remove_group(&mtk_musb->controller->kobj, &mt_usb_dr_group);
+	otg_sx->role_sw = NULL;
+	if (mtk_musb) {
+		if (mtk_musb->controller)
+			sysfs_remove_group(&mtk_musb->controller->kobj, &mt_usb_dr_group);
+		mtk_musb->otg_sx = NULL;
+	}
 }

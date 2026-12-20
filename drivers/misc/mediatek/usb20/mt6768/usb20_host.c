@@ -187,6 +187,7 @@ static bool iddig_req_host;
 
 static void do_host_work(struct work_struct *data);
 static DEFINE_SPINLOCK(host_work_lock);
+static DEFINE_MUTEX(host_work_lifecycle_lock);
 static LIST_HEAD(host_work_list);
 static bool host_work_exiting;
 static bool host_work_ready;
@@ -329,8 +330,11 @@ static void host_work_teardown(void)
 	struct mt_usb_work *work, *tmp;
 	unsigned long flags;
 
-	if (!host_work_ready)
+	mutex_lock(&host_work_lifecycle_lock);
+	if (!READ_ONCE(host_work_ready)) {
+		mutex_unlock(&host_work_lifecycle_lock);
 		return;
+	}
 
 	spin_lock_irqsave(&host_work_lock, flags);
 	host_work_exiting = true;
@@ -347,6 +351,11 @@ static void host_work_teardown(void)
 		list_del_init(&work->list);
 		kfree(work);
 	}
+
+	spin_lock_irqsave(&host_work_lock, flags);
+	WRITE_ONCE(host_work_ready, false);
+	spin_unlock_irqrestore(&host_work_lock, flags);
+	mutex_unlock(&host_work_lifecycle_lock);
 }
 
 int host_plug_test_enable; /* default disable */
@@ -698,13 +707,16 @@ void mt_usb_otg_init(struct musb *musb)
 {
 	unsigned long flags;
 
+	mutex_lock(&host_work_lifecycle_lock);
 	spin_lock_irqsave(&host_work_lock, flags);
 	host_work_exiting = false;
 	spin_unlock_irqrestore(&host_work_lock, flags);
 
 	/* test */
 	INIT_DELAYED_WORK(&host_plug_test_work, do_host_plug_test_work);
-	host_work_ready = true;
+	spin_lock_irqsave(&host_work_lock, flags);
+	WRITE_ONCE(host_work_ready, true);
+	spin_unlock_irqrestore(&host_work_lock, flags);
 	ktime_start = ktime_get();
 
 	/* CONNECTION MANAGEMENT*/
@@ -721,7 +733,7 @@ void mt_usb_otg_init(struct musb *musb)
 	/* EP table */
 	musb->fifo_cfg_host = fifo_cfg_host;
 	musb->fifo_cfg_host_size = ARRAY_SIZE(fifo_cfg_host);
-
+	mutex_unlock(&host_work_lifecycle_lock);
 }
 EXPORT_SYMBOL(mt_usb_otg_init);
 

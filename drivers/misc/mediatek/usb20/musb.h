@@ -185,6 +185,8 @@ struct otg_switch_mtk {
 	struct usb_role_switch *role_sw;
 	bool role_sw_used;
 	bool manual_drd_enabled;
+	/* K246: true from switch init until switch exit cleanup finishes */
+	bool switch_inited;
 	u32 sw_state;
 	enum usb_role latest_role;
 	enum mt_usb_dr_operation_mode op_mode;

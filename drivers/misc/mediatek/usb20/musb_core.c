@@ -2343,6 +2343,12 @@ static void musb_free(struct musb *musb)
 	}
 
 	usb_put_hcd(musb_to_hcd(musb));
+
+	/* K246: flush_workqueue() at platform exit drained st_wq; free it now. */
+	if (musb->st_wq) {
+		destroy_workqueue(musb->st_wq);
+		musb->st_wq = NULL;
+	}
 }
 
 /*

@@ -1852,6 +1852,8 @@ static int mt_usb_exit(struct musb *musb)
 	}
 #endif
 #ifdef CONFIG_USB_MTK_OTG
+	/* K246: stop switch works before draining host works, then flush st_wq. */
+	mt_usb_otg_switch_exit(glue);
 	mt_usb_otg_exit(musb);
 	if (musb->st_wq)
 		flush_workqueue(musb->st_wq);
