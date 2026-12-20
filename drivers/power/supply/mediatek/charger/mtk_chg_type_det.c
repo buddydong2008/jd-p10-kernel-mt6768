@@ -824,9 +824,10 @@ static int pd_tcp_notifier_call(struct notifier_block *pnb,
 				mtk_chg_usb->chg_type = CHARGER_UNKNOWN;
 				power_supply_changed(ac_psy);
 				power_supply_changed(usb_psy);
-				queue_work_on(cpumask_first(cpu_online_mask),
-					      cti->pwr_off_wq,
-					      &cti->pwr_off_work);
+				if (cti->pwr_off_wq)
+					queue_work_on(cpumask_first(cpu_online_mask),
+						      cti->pwr_off_wq,
+						      &cti->pwr_off_work);
 				break;
 			}
 			pr_info("%s USB Plug out\n", __func__);
@@ -1373,15 +1374,6 @@ jd_after_supplies:
 		ret = -EPROBE_DEFER;
 		goto err_get_tcpc_dev;
 	}
-	cti->pd_nb.notifier_call = pd_tcp_notifier_call;
-	ret = register_tcp_dev_notifier(cti->tcpc_dev,
-		&cti->pd_nb, TCP_NOTIFY_TYPE_ALL);
-	if (ret < 0) {
-		pr_info("%s: register tcpc notifer fail\n", __func__);
-		cti->pd_nb.notifier_call = NULL;
-		ret = -EINVAL;
-		goto err_get_tcpc_dev;
-	}
 #endif
 
 	cti->chg_consumer = charger_manager_get_by_name(cti->dev,
@@ -1416,14 +1408,6 @@ jd_after_supplies:
 	atomic_set(&cti->chgdet_cnt, 0);
 
 	init_waitqueue_head(&cti->waitq);
-	cti->chgdet_task = kthread_run(
-				chgdet_task_threadfn, cti, "chgdet_thread");
-	ret = PTR_ERR_OR_ZERO(cti->chgdet_task);
-	if (ret < 0) {
-		pr_info("%s: create chg det work fail\n", __func__);
-		cti->chgdet_task = NULL;
-		goto err_get_tcpc_dev;
-	}
 
 	/* Init power off work */
 	cti->pwr_off_wq = create_singlethread_workqueue("tcpc_power_off");
@@ -1443,6 +1427,27 @@ jd_after_supplies:
 	mt_chg->cti = cti;
 	platform_set_drvdata(pdev, mt_chg);
 	device_init_wakeup(&pdev->dev, true);
+
+	cti->chgdet_task = kthread_run(
+				chgdet_task_threadfn, cti, "chgdet_thread");
+	ret = PTR_ERR_OR_ZERO(cti->chgdet_task);
+	if (ret < 0) {
+		pr_info("%s: create chg det work fail\n", __func__);
+		cti->chgdet_task = NULL;
+		goto err_get_tcpc_dev;
+	}
+
+#ifdef CONFIG_TCPC_CLASS
+	cti->pd_nb.notifier_call = pd_tcp_notifier_call;
+	ret = register_tcp_dev_notifier(cti->tcpc_dev,
+		&cti->pd_nb, TCP_NOTIFY_TYPE_ALL);
+	if (ret < 0) {
+		pr_info("%s: register tcpc notifer fail\n", __func__);
+		cti->pd_nb.notifier_call = NULL;
+		ret = -EINVAL;
+		goto err_get_tcpc_dev;
+	}
+#endif
 
 #ifdef CONFIG_MACH_MT6771
 	cti->psy_nb.notifier_call = mt6370_psy_notifier;
