@@ -421,6 +421,7 @@ static int mt_usb_get_property(struct power_supply *psy,
 	struct mt_charger *mtk_chg = power_supply_get_drvdata(psy);
 	struct tcpc_device *tcpc = tcpc_dev_get_by_name("type_c_port0");
 	int typec_mode = 0;
+	int ret = 0;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -496,10 +497,13 @@ static int mt_usb_get_property(struct power_supply *psy,
 		val->intval = battery_get_vbus();
 		break;
 	default:
-		return -EINVAL;
+		ret = -EINVAL;
+		break;
 	}
 
-	return 0;
+	if (tcpc)
+		put_device(&tcpc->dev);
+	return ret;
 }
 
 static int mt_chg_is_writeable(struct power_supply *psy,
@@ -728,42 +732,52 @@ static void notify_plug_out(void)
 	propval.intval = !!(0);
 	ret = power_supply_set_property(charger_psy,
 					POWER_SUPPLY_PROP_ONLINE, &propval);
+	power_supply_put(charger_psy);
 }
 
 static int pd_tcp_notifier_call(struct notifier_block *pnb,
-				unsigned long event, void *data)
+	unsigned long event, void *data)
 {
 	struct tcp_notify *noti = data;
 	struct chg_type_info *cti = container_of(pnb,
-		struct chg_type_info, pd_nb);
+					struct chg_type_info, pd_nb);
 	int vbus = 0;
-	struct power_supply *ac_psy = power_supply_get_by_name("ac");
-	struct power_supply *usb_psy = power_supply_get_by_name("usb");
+	int ret = NOTIFY_OK;
+	struct power_supply *ac_psy = NULL;
+	struct power_supply *usb_psy = NULL;
 	struct mt_charger *mtk_chg_ac;
 	struct mt_charger *mtk_chg_usb;
+	struct charger_device *primary_charger = NULL;
 
+	ac_psy = power_supply_get_by_name("ac");
+	usb_psy = power_supply_get_by_name("usb");
 	if (IS_ERR_OR_NULL(usb_psy)) {
+		usb_psy = NULL;
 		chr_err("%s, fail to get usb_psy\n", __func__);
-		return NOTIFY_BAD;
+		ret = NOTIFY_BAD;
+		goto out;
 	}
 	if (IS_ERR_OR_NULL(ac_psy)) {
+		ac_psy = NULL;
 		chr_err("%s, fail to get ac_psy\n", __func__);
-		return NOTIFY_BAD;
+		ret = NOTIFY_BAD;
+		goto out;
 	}
 
 	mtk_chg_ac = power_supply_get_drvdata(ac_psy);
 	if (IS_ERR_OR_NULL(mtk_chg_ac)) {
 		chr_err("%s, fail to get mtk_chg_ac\n", __func__);
-		return NOTIFY_BAD;
+		ret = NOTIFY_BAD;
+		goto out;
 	}
 
 	mtk_chg_usb = power_supply_get_drvdata(usb_psy);
 	if (IS_ERR_OR_NULL(mtk_chg_usb)) {
 		chr_err("%s, fail to get mtk_chg_usb\n", __func__);
-		return NOTIFY_BAD;
+		ret = NOTIFY_BAD;
+		goto out;
 	}
 
-	static struct charger_device *primary_charger;
 	primary_charger = get_charger_by_name("primary_chg");
 	switch (event) {
 	case TCP_NOTIFY_SINK_VBUS:
@@ -799,12 +813,14 @@ static int pd_tcp_notifier_call(struct notifier_block *pnb,
 			}
 			pr_info("%s USB Plug out\n", __func__);
 			notify_plug_out();
-			charger_dev_enable_otg(primary_charger, false);
+			if (primary_charger)
+				charger_dev_enable_otg(primary_charger, false);
 			plug_in_out_handler(cti, false, false);
 		} else if (noti->typec_state.old_state == TYPEC_ATTACHED_SRC &&
 			noti->typec_state.new_state == TYPEC_ATTACHED_SNK) {
 			pr_info("%s Source_to_Sink\n", __func__);
-			charger_dev_enable_otg(primary_charger, false);
+			if (primary_charger)
+				charger_dev_enable_otg(primary_charger, false);
 			plug_in_out_handler(cti, true, true);
 		}  else if (noti->typec_state.old_state == TYPEC_ATTACHED_SNK &&
 			noti->typec_state.new_state == TYPEC_ATTACHED_SRC) {
@@ -813,7 +829,14 @@ static int pd_tcp_notifier_call(struct notifier_block *pnb,
 		}
 		break;
 	}
-	return NOTIFY_OK;
+out:
+	if (primary_charger)
+		put_device(&primary_charger->dev);
+	if (usb_psy)
+		power_supply_put(usb_psy);
+	if (ac_psy)
+		power_supply_put(ac_psy);
+	return ret;
 }
 #endif
 
@@ -826,7 +849,10 @@ static int chgdet_task_threadfn(void *data)
 	pr_info("%s: ++\n", __func__);
 	while (!kthread_should_stop()) {
 		ret = wait_event_interruptible(cti->waitq,
-					     atomic_read(&cti->chgdet_cnt) > 0);
+						     atomic_read(&cti->chgdet_cnt) > 0 ||
+						     kthread_should_stop());
+		if (kthread_should_stop())
+			break;
 		if (ret < 0) {
 			pr_info("%s: wait event been interrupted(%d)\n",
 				__func__, ret);
@@ -1334,6 +1360,7 @@ jd_after_supplies:
 		&cti->pd_nb, TCP_NOTIFY_TYPE_ALL);
 	if (ret < 0) {
 		pr_info("%s: register tcpc notifer fail\n", __func__);
+		cti->pd_nb.notifier_call = NULL;
 		ret = -EINVAL;
 		goto err_get_tcpc_dev;
 	}
@@ -1376,14 +1403,23 @@ jd_after_supplies:
 	ret = PTR_ERR_OR_ZERO(cti->chgdet_task);
 	if (ret < 0) {
 		pr_info("%s: create chg det work fail\n", __func__);
-		return ret;
+		cti->chgdet_task = NULL;
+		goto err_get_tcpc_dev;
 	}
 
 	/* Init power off work */
 	cti->pwr_off_wq = create_singlethread_workqueue("tcpc_power_off");
+	if (!cti->pwr_off_wq) {
+		ret = -ENOMEM;
+		goto err_get_tcpc_dev;
+	}
 	INIT_WORK(&cti->pwr_off_work, tcpc_power_off_work_handler);
 
 	cti->chg_in_wq = create_singlethread_workqueue("charger_in");
+	if (!cti->chg_in_wq) {
+		ret = -ENOMEM;
+		goto err_get_tcpc_dev;
+	}
 	INIT_WORK(&cti->chg_in_work, charger_in_work_handler);
 
 	mt_chg->cti = cti;
@@ -1403,8 +1439,10 @@ jd_after_supplies:
 
 	#ifdef CONFIG_EXTCON_USB_CHG
 	info = devm_kzalloc(mt_chg->dev, sizeof(*info), GFP_KERNEL);
-	if (!info)
-		return -ENOMEM;
+	if (!info) {
+		ret = -ENOMEM;
+		goto err_get_tcpc_dev;
+	}
 
 	info->dev = mt_chg->dev;
 	mt_chg->extcon_info = info;
@@ -1417,8 +1455,33 @@ jd_after_supplies:
 	return 0;
 
 err_get_tcpc_dev:
+	if (cti->tcpc_dev && cti->pd_nb.notifier_call)
+		unregister_tcp_dev_notifier(cti->tcpc_dev,
+			&cti->pd_nb, TCP_NOTIFY_TYPE_ALL);
+	if (cti->chgdet_task) {
+		kthread_stop(cti->chgdet_task);
+		cti->chgdet_task = NULL;
+	}
+	if (cti->chg_in_wq) {
+		destroy_workqueue(cti->chg_in_wq);
+		cti->chg_in_wq = NULL;
+	}
+	if (cti->pwr_off_wq) {
+		destroy_workqueue(cti->pwr_off_wq);
+		cti->pwr_off_wq = NULL;
+	}
+	if (cti->tcpc_dev) {
+		put_device(&cti->tcpc_dev->dev);
+		cti->tcpc_dev = NULL;
+	}
+	device_init_wakeup(&pdev->dev, false);
+	mt_chg->cti = NULL;
+	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, cti);
 err_no_mem:
+#ifdef CONFIG_JD_P10_P0_SUPPLIES
+	jd_unregister_supplies(pdev);
+#endif
 #ifndef CONFIG_JD_P10_P0_SUPPLIES
 	power_supply_unregister(mt_chg->usb_psy);
 #endif
@@ -1440,7 +1503,11 @@ err_ac_psy:
 static int mt_charger_remove(struct platform_device *pdev)
 {
 	struct mt_charger *mt_charger = platform_get_drvdata(pdev);
-	struct chg_type_info *cti = mt_charger->cti;
+	struct chg_type_info *cti;
+
+	if (!mt_charger)
+		return 0;
+	cti = mt_charger->cti;
 
 #ifdef CONFIG_JD_P10_P0_SUPPLIES
 	jd_unregister_supplies(pdev);
@@ -1452,12 +1519,31 @@ static int mt_charger_remove(struct platform_device *pdev)
 #endif
 
 	pr_info("%s\n", __func__);
-	if (cti && cti->chgdet_task) {
-		kthread_stop(cti->chgdet_task);
-		atomic_inc(&cti->chgdet_cnt);
-		wake_up_interruptible(&cti->waitq);
+	device_init_wakeup(&pdev->dev, false);
+	if (cti) {
+		if (cti->tcpc_dev) {
+			if (cti->pd_nb.notifier_call)
+				unregister_tcp_dev_notifier(cti->tcpc_dev,
+					&cti->pd_nb, TCP_NOTIFY_TYPE_ALL);
+			put_device(&cti->tcpc_dev->dev);
+			cti->tcpc_dev = NULL;
+		}
+		if (cti->chgdet_task) {
+			kthread_stop(cti->chgdet_task);
+			cti->chgdet_task = NULL;
+		}
+		if (cti->chg_in_wq) {
+			destroy_workqueue(cti->chg_in_wq);
+			cti->chg_in_wq = NULL;
+		}
+		if (cti->pwr_off_wq) {
+			destroy_workqueue(cti->pwr_off_wq);
+			cti->pwr_off_wq = NULL;
+		}
+		mt_charger->cti = NULL;
 	}
 
+	platform_set_drvdata(pdev, NULL);
 	return 0;
 }
 
