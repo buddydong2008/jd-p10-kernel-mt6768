@@ -45,7 +45,6 @@ struct mtk_extcon_info {
 	bool jd_role_unknown;
 	bool jd_irq_registered;
 	bool jd_irq_wake_enabled;
-	bool jd_tcpc_unregistered;
 	bool jd_shutting_down;
 	struct delayed_work jd_work;
 	struct workqueue_struct *jd_vbus_wq; /* dedicated urgent OFF worker */
@@ -55,6 +54,9 @@ struct mtk_extcon_info {
 #ifdef CONFIG_TCPC_CLASS
 	struct tcpc_device *tcpc_dev;
 	struct notifier_block tcpc_nb;
+#ifdef CONFIG_TCPC_HUSB311
+	unsigned int jd_tcpc_reg_mask; /* K268: installed TCP notify categories */
+#endif
 #endif
 	bool bypss_typec_sink;
 };

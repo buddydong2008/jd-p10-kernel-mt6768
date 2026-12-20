@@ -707,6 +707,89 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 	return NOTIFY_OK;
 }
 
+/*
+ * K268: The vendor multi-bit notifier API has no partial-failure rollback and
+ * its multi-bit unregister stops at the first error.  Register/unregister one
+ * category at a time and track exactly which categories remain installed so
+ * teardown cannot rely on a boolean that masks residual registrations.
+ */
+static int jd_p10_tcpc_unbind_mask(struct tcpc_device *tdev,
+				   struct mtk_extcon_info *extcon)
+{
+	static const unsigned int bits[] = {
+		TCP_NOTIFY_TYPE_USB,
+		TCP_NOTIFY_TYPE_VBUS,
+		TCP_NOTIFY_TYPE_MISC,
+	};
+	int i, err = 0, ret;
+
+	for (i = 0; i < ARRAY_SIZE(bits); i++) {
+		unsigned int bit = bits[i];
+
+		if (!(extcon->jd_tcpc_reg_mask & bit))
+			continue;
+		ret = unregister_tcp_dev_notifier(tdev, &extcon->tcpc_nb, bit);
+		if (ret == 0 || ret == -ENOENT) {
+			extcon->jd_tcpc_reg_mask &= ~bit;
+			continue;
+		}
+		dev_err(extcon->dev,
+			"JD_USB TCPC unbind bit 0x%x failed: %d\n",
+			bit, ret);
+		if (!err)
+			err = ret;
+	}
+	return err;
+}
+
+static int jd_p10_tcpc_bind(struct mtk_extcon_info *extcon,
+			    struct tcpc_device *tdev)
+{
+	static const unsigned int bits[] = {
+		TCP_NOTIFY_TYPE_USB,
+		TCP_NOTIFY_TYPE_VBUS,
+		TCP_NOTIFY_TYPE_MISC,
+	};
+	int i, ret, rb;
+
+	extcon->tcpc_nb.notifier_call = jd_p1_event;
+	for (i = 0; i < ARRAY_SIZE(bits); i++) {
+		unsigned int bit = bits[i];
+
+		ret = register_tcp_dev_notifier(tdev, &extcon->tcpc_nb, bit);
+		if (ret < 0) {
+			dev_warn(extcon->dev,
+				 "JD_USB TCPC bind bit 0x%x failed: %d\n",
+				 bit, ret);
+			rb = jd_p10_tcpc_unbind_mask(tdev, extcon);
+			if (rb || extcon->jd_tcpc_reg_mask) {
+				dev_err(extcon->dev,
+					"JD_USB TCPC bind rollback incomplete mask=0x%x rb=%d; retaining tcpc_dev for teardown\n",
+					extcon->jd_tcpc_reg_mask, rb);
+				extcon->tcpc_dev = tdev;
+				return -EIO;
+			}
+			return ret;
+		}
+		extcon->jd_tcpc_reg_mask |= bit;
+	}
+	extcon->tcpc_dev = tdev;
+	return 0;
+}
+
+static int jd_p10_tcpc_unbind(struct mtk_extcon_info *extcon)
+{
+	if (!extcon->jd_tcpc_reg_mask)
+		return 0;
+	if (!extcon->tcpc_dev) {
+		dev_err(extcon->dev,
+			"JD_USB TCPC unbind without tcpc_dev mask=0x%x\n",
+			extcon->jd_tcpc_reg_mask);
+		return -ENODEV;
+	}
+	return jd_p10_tcpc_unbind_mask(extcon->tcpc_dev, extcon);
+}
+
 static int jd_p1_data_port(struct mtk_extcon_info *info, unsigned int *present)
 {
 	struct power_supply *psy;
@@ -1200,16 +1283,16 @@ static void jd_p10_detect(struct work_struct *work)
 	if (!READ_ONCE(extcon->jd_shutting_down) && !extcon->tcpc_dev) {
 		struct tcpc_device *tdev = tcpc_dev_get_by_name("type_c_port0");
 		if (tdev) {
-			extcon->tcpc_nb.notifier_call = jd_p1_event;
-			if (register_tcp_dev_notifier(tdev, &extcon->tcpc_nb,
-						      TCP_NOTIFY_TYPE_USB |
-						      TCP_NOTIFY_TYPE_VBUS |
-						      TCP_NOTIFY_TYPE_MISC) == 0) {
-				extcon->jd_tcpc_unregistered = false;
-				extcon->tcpc_dev = tdev;
+			int bind_ret = jd_p10_tcpc_bind(extcon, tdev);
+
+			if (bind_ret == 0) {
 				dev_info(extcon->dev, "JD_USB TCPC late bind ok\n");
-			} else {
+			} else if (!extcon->tcpc_dev) {
 				put_device(&tdev->dev);
+			} else {
+				dev_warn(extcon->dev,
+					 "JD_USB TCPC late bind retained mask=0x%x\n",
+					 extcon->jd_tcpc_reg_mask);
 			}
 		}
 	}
@@ -1460,7 +1543,9 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon->jd_role_unknown = false;
 	extcon->jd_irq_registered = false;
 	extcon->jd_irq_wake_enabled = false;
-	extcon->jd_tcpc_unregistered = false;
+#ifdef CONFIG_TCPC_HUSB311
+	extcon->jd_tcpc_reg_mask = 0;
+#endif
 	extcon->jd_shutting_down = false;
 	INIT_DELAYED_WORK(&extcon->jd_work, jd_p10_detect);
 	atomic_set(&extcon->jd_arb_gen, 0);
@@ -1492,16 +1577,20 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	dev_warn(dev, "JD_USB built without ADAPT_CHARGER_V1: no vbus regulator acquired\n");
 #endif
 #ifdef CONFIG_TCPC_HUSB311
-	extcon->tcpc_dev = tcpc_dev_get_by_name("type_c_port0");
-	if (extcon->tcpc_dev) {
-		extcon->tcpc_nb.notifier_call = jd_p1_event;
-		ret = register_tcp_dev_notifier(extcon->tcpc_dev,
-				&extcon->tcpc_nb,
-				TCP_NOTIFY_TYPE_USB | TCP_NOTIFY_TYPE_VBUS |
-				TCP_NOTIFY_TYPE_MISC);
-		if (ret < 0) {
-			put_device(&extcon->tcpc_dev->dev);
-			extcon->tcpc_dev = NULL;
+	{
+		struct tcpc_device *tdev = tcpc_dev_get_by_name("type_c_port0");
+
+		if (tdev) {
+			ret = jd_p10_tcpc_bind(extcon, tdev);
+			if (ret < 0) {
+				if (!extcon->tcpc_dev) {
+					put_device(&tdev->dev);
+				} else {
+					dev_warn(dev,
+						 "JD_USB TCPC partial bind retained mask=0x%x\n",
+						 extcon->jd_tcpc_reg_mask);
+				}
+			}
 		}
 	}
 #if defined(CONFIG_JD_P10_USB_CHRDET)
@@ -1634,19 +1723,6 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 }
 
 #if defined(CONFIG_JD_P10_USB_CHRDET) || defined(CONFIG_TCPC_HUSB311)
-#ifdef CONFIG_TCPC_HUSB311
-static void jd_p10_tcpc_unbind(struct mtk_extcon_info *extcon)
-{
-	if (extcon->tcpc_dev && !extcon->jd_tcpc_unregistered) {
-		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
-					    TCP_NOTIFY_TYPE_USB |
-					    TCP_NOTIFY_TYPE_VBUS |
-					    TCP_NOTIFY_TYPE_MISC);
-		extcon->jd_tcpc_unregistered = true;
-	}
-}
-#endif
-
 static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 {
 	int ret;
@@ -1663,7 +1739,11 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 		disable_irq(extcon->id_irq);
 	}
 #ifdef CONFIG_TCPC_HUSB311
-	jd_p10_tcpc_unbind(extcon);
+	ret = jd_p10_tcpc_unbind(extcon);
+	if (ret || extcon->jd_tcpc_reg_mask)
+		dev_err(extcon->dev,
+			"JD_USB cleanup unbind1 ret=%d mask=0x%x\n",
+			ret, extcon->jd_tcpc_reg_mask);
 #endif
 	/* K213: force a real hardware OFF attempt before waiting on any role
 	 * teardown; try_on refuses to enable once jd_shutting_down is set. */
@@ -1671,7 +1751,25 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 	ret = mtk_usb_extcon_set_vbus(extcon, false);
 	if (ret)
 		dev_warn(extcon->dev, "JD_USB cleanup vbus off: %d\n", ret);
+#ifdef CONFIG_TCPC_HUSB311
+	/* Drain any detect worker (including a late bind already past its
+	 * entry guard) before the final unbind.  Once this returns no worker
+	 * can install another TCPC notifier. */
+	cancel_delayed_work_sync(&extcon->jd_work);
+	/* Final unbind after no producer can register again.  Each single-bit
+	 * unregister returns only after synchronize_srcu(), so an empty mask
+	 * proves every notifier node is removed and no jd_p1_event callback
+	 * remains in flight. */
+	ret = jd_p10_tcpc_unbind(extcon);
+	if (ret || extcon->jd_tcpc_reg_mask)
+		dev_err(extcon->dev,
+			"JD_USB cleanup unbind2 ret=%d mask=0x%x\n",
+			ret, extcon->jd_tcpc_reg_mask);
+#endif
 	if (extcon->jd_vbus_wq) {
+		/* Final unbind has synchronized in-flight notifier callbacks and no
+		 * producer can requeue; drain work a racing callback queued before
+		 * that synchronize completed, then destroy the workqueue. */
 		cancel_delayed_work_sync(&extcon->jd_vbus_stop_work);
 		cancel_delayed_work_sync(&extcon->jd_work);
 		destroy_workqueue(extcon->jd_vbus_wq);
@@ -1679,12 +1777,6 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 	} else {
 		cancel_delayed_work_sync(&extcon->jd_work);
 	}
-#ifdef CONFIG_TCPC_HUSB311
-	/* A detect worker that had already passed its entry check may have
-	 * completed the late bind while cancel_delayed_work_sync() waited.
-	 * Unbind again now that no worker can register the notifier. */
-	jd_p10_tcpc_unbind(extcon);
-#endif
 	/* Publish the disconnected state only after jd_work is drained so a
 	 * concurrently finishing detect cannot leave stale cable globals. */
 #if defined(CONFIG_JD_P10_USB_CHRDET) && defined(CONFIG_CHARGER_SGM415XX)
