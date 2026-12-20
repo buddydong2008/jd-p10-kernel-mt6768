@@ -614,7 +614,14 @@ static void musb_do_idle(struct timer_list *t)
 {
 	struct musb *musb = from_timer(musb, t, idle_timer);
 
+#if defined(CONFIG_USB_MTK_OTG)
+	/* K248: last raw st_wq producer; gate with the same teardown admission. */
+	(void)musb;
+	if (!mt_usb_st_wq_queue_delayed(&idle_work, 0))
+		DBG(0, "usb teardown active, drop idle work\n");
+#else
 	queue_delayed_work(musb->st_wq, &idle_work, 0);
+#endif
 }
 
 static void mt_usb_try_idle(struct musb *musb, unsigned long timeout)

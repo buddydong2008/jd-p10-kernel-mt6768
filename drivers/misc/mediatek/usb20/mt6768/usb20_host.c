@@ -207,7 +207,7 @@ bool mt_usb_st_wq_queue_delayed(struct delayed_work *dwork, unsigned long delay)
 		return false;
 
 	spin_lock_irqsave(&host_work_lock, flags);
-	if (!host_work_exiting)
+	if (READ_ONCE(host_work_ready) && !host_work_exiting)
 		queued = queue_delayed_work(mtk_musb->st_wq, dwork, delay);
 	spin_unlock_irqrestore(&host_work_lock, flags);
 	return queued;
@@ -253,9 +253,9 @@ static void issue_host_work(int ops, int delay, bool on_st)
 	INIT_LIST_HEAD(&work->list);
 
 	spin_lock_irqsave(&host_work_lock, flags);
-	if (host_work_exiting) {
+	if (!READ_ONCE(host_work_ready) || host_work_exiting) {
 		spin_unlock_irqrestore(&host_work_lock, flags);
-		DBG(0, "host work exiting, drop ops<%d>\n", ops);
+		DBG(0, "host work not ready or exiting, drop ops<%d>\n", ops);
 		kfree(work);
 		return;
 	}
@@ -392,7 +392,7 @@ static bool host_plug_test_schedule(void)
 		return false;
 
 	spin_lock_irqsave(&host_work_lock, flags);
-	if (!host_work_exiting)
+	if (READ_ONCE(host_work_ready) && !host_work_exiting)
 		queued = queue_delayed_work(mtk_musb->st_wq,
 					    &host_plug_test_work, 0);
 	spin_unlock_irqrestore(&host_work_lock, flags);
@@ -748,14 +748,16 @@ void mt_usb_otg_init(struct musb *musb)
 	unsigned long flags;
 
 	mutex_lock(&host_work_lifecycle_lock);
-	spin_lock_irqsave(&host_work_lock, flags);
-	host_work_exiting = false;
-	spin_unlock_irqrestore(&host_work_lock, flags);
 
 	/* test */
 	INIT_DELAYED_WORK(&host_plug_test_work, do_host_plug_test_work);
+
+	/* K248: publish ready and clear exiting in one critical section, after
+	 * INIT_DELAYED_WORK; admission helpers require ready && !exiting.
+	 */
 	spin_lock_irqsave(&host_work_lock, flags);
 	WRITE_ONCE(host_work_ready, true);
+	host_work_exiting = false;
 	spin_unlock_irqrestore(&host_work_lock, flags);
 	ktime_start = ktime_get();
 
