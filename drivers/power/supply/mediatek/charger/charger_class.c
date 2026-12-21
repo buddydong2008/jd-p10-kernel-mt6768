@@ -959,9 +959,17 @@ struct charger_device *charger_device_register(const char *name,
 	chg_dev->dev.parent = parent;
 	chg_dev->dev.release = charger_device_release;
 	charger_name = kasprintf(GFP_KERNEL, "%s", name);
-	dev_set_name(&chg_dev->dev, charger_name);
-	dev_set_drvdata(&chg_dev->dev, devdata);
+	if (!charger_name) {
+		kfree(chg_dev);
+		return ERR_PTR(-ENOMEM);
+	}
+	rc = dev_set_name(&chg_dev->dev, "%s", charger_name);
 	kfree(charger_name);
+	if (rc) {
+		kfree(chg_dev);
+		return ERR_PTR(rc);
+	}
+	dev_set_drvdata(&chg_dev->dev, devdata);
 
 	/* Copy properties */
 	if (props) {
@@ -970,7 +978,8 @@ struct charger_device *charger_device_register(const char *name,
 	}
 	rc = device_register(&chg_dev->dev);
 	if (rc) {
-		kfree(chg_dev);
+		/* device_register() initialized the device ref; drop it via release. */
+		put_device(&chg_dev->dev);
 		return ERR_PTR(rc);
 	}
 	chg_dev->ops = ops;

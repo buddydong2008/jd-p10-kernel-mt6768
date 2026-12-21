@@ -181,9 +181,17 @@ struct adapter_device *adapter_device_register(const char *name,
 	adapter_dev->dev.parent = parent;
 	adapter_dev->dev.release = adapter_device_release;
 	adapter_name = kasprintf(GFP_KERNEL, "%s", name);
-	dev_set_name(&adapter_dev->dev, "%s", adapter_name);
-	dev_set_drvdata(&adapter_dev->dev, devdata);
+	if (!adapter_name) {
+		kfree(adapter_dev);
+		return ERR_PTR(-ENOMEM);
+	}
+	rc = dev_set_name(&adapter_dev->dev, "%s", adapter_name);
 	kfree(adapter_name);
+	if (rc) {
+		kfree(adapter_dev);
+		return ERR_PTR(rc);
+	}
+	dev_set_drvdata(&adapter_dev->dev, devdata);
 
 	/* Copy properties */
 	if (props) {
@@ -192,7 +200,8 @@ struct adapter_device *adapter_device_register(const char *name,
 	}
 	rc = device_register(&adapter_dev->dev);
 	if (rc) {
-		kfree(adapter_dev);
+		/* device_register() initialized the device ref; drop it via release. */
+		put_device(&adapter_dev->dev);
 		return ERR_PTR(rc);
 	}
 	adapter_dev->ops = ops;
