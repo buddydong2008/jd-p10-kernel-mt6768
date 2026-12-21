@@ -4588,6 +4588,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 		.input = chg_nl_data_handler,
 	};
 	struct device *dev = NULL;
+	struct task_struct *charger_task = NULL;
 	struct device_node *boot_node = NULL;
 	struct tag_bootmode *tag = NULL;
 	int boot_mode = 11;//UNKNOWN_BOOT
@@ -4634,6 +4635,13 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	/*work around for mt6768*/
 	atomic_set(&info->enable_kpoc_shdn, 1);
 	info->charger_wakelock = wakeup_source_register(NULL, "charger suspend wakelock");
+	if (!info->charger_wakelock) {
+		ret = -ENOMEM;
+		chr_err("%s: register charger wakelock fail\n", __func__);
+		pinfo = NULL;
+		platform_set_drvdata(pdev, NULL);
+		return ret;
+	}
 	spin_lock_init(&info->slock);
 
 	/* init thread */
@@ -4653,9 +4661,18 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	info->sw_jeita.error_recovery_flag = true;
 	info->is_input_suspend = false;
-	mtk_charger_init_timer(info);
 	info->is_pdc_run = false;
-	kthread_run(charger_routine_thread, info, "charger_thread");
+	charger_task = kthread_run(charger_routine_thread, info, "charger_thread");
+	if (IS_ERR(charger_task)) {
+		ret = PTR_ERR(charger_task);
+		chr_err("%s: create charger thread fail(%d)\n", __func__, ret);
+		wakeup_source_unregister(info->charger_wakelock);
+		info->charger_wakelock = NULL;
+		pinfo = NULL;
+		platform_set_drvdata(pdev, NULL);
+		return ret;
+	}
+	mtk_charger_init_timer(info);
 
 	if (info->chg1_dev != NULL && info->do_event != NULL) {
 		info->chg1_nb.notifier_call = info->do_event;
