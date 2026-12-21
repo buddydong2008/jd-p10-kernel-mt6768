@@ -885,16 +885,22 @@ static int chgdet_task_threadfn(void *data)
 		attach = cti->chgdet_en;
 		mutex_unlock(&cti->chgdet_lock);
 
+		/* K277: charger_manager_enable_chg_type_det() resolves
+		 * primary_chg itself and never used cti->chg_consumer.
+		 * Drop the dummy consumer whose allocation leaked a
+		 * consumer_head node (and device pointer) on probe
+		 * failure or remove; the old gate was always true after
+		 * a successful probe because allocation failure aborted
+		 * probe.
+		 */
 #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
-		if (cti->chg_consumer)
-			charger_manager_enable_chg_type_det(attach);
+		charger_manager_enable_chg_type_det(attach);
 #else
 		mtk_pmic_enable_chr_type_det(attach);
 		/* K142: cached ext_type must refresh on Type-C attach/detach even
 		 * on the PMIC dummy-detector configuration.
 		 */
-		if (cti->chg_consumer)
-			charger_manager_enable_chg_type_det(attach);
+		charger_manager_enable_chg_type_det(attach);
 #endif
 		pm_relax(cti->dev);
 	}
@@ -1377,14 +1383,11 @@ jd_after_supplies:
 	}
 #endif
 
-	cti->chg_consumer = charger_manager_get_by_name(cti->dev,
-							"charger_port1");
-	if (!cti->chg_consumer) {
-		pr_info("%s: get charger consumer device failed\n", __func__);
-		ret = -EINVAL;
-		goto err_get_tcpc_dev;
-	}
-
+	/* K277: the dummy charger_consumer lived in the global consumer_head
+	 * list forever (and on probe failure/remove leaked with a dangling
+	 * dev pointer). enable_chg_type_det() resolves primary_chg itself, so
+	 * no consumer object is needed here.
+	 */
 	dev = &(pdev->dev);
 	if (dev != NULL) {
 		boot_node = of_parse_phandle(dev->of_node, "bootmode", 0);

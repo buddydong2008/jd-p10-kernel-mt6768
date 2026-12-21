@@ -470,7 +470,7 @@ struct charger_manager {
 
 struct chg_type_info {
 	struct device *dev;
-	struct charger_consumer *chg_consumer;
+	/* K277: no dummy charger_consumer; enable API takes no consumer. */
 	struct tcpc_device *tcpc_dev;
 	struct notifier_block pd_nb;
 	struct notifier_block otg_nb;
