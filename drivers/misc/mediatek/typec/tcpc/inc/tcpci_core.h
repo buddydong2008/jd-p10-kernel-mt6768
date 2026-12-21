@@ -340,6 +340,7 @@ struct tcpc_device {
 	wait_queue_head_t timer_wait_que;
 	struct task_struct *event_task;
 	struct task_struct *timer_task;
+	bool timer_inited;
 
 	struct delayed_work	init_work;
 	struct delayed_work	event_init_work;

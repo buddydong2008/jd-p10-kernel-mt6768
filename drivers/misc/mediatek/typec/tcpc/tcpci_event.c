@@ -1323,10 +1323,21 @@ static int tcpc_event_thread_fn(void *data)
 
 int tcpci_event_init(struct tcpc_device *tcpc)
 {
+	struct task_struct *task;
+	int ret;
+
 	init_waitqueue_head(&tcpc->event_wait_que);
 	atomic_set(&tcpc->pending_event, 0);
-	tcpc->event_task = kthread_run(tcpc_event_thread_fn, tcpc,
-				       "tcpc_event_%s", tcpc->desc.name);
+	task = kthread_run(tcpc_event_thread_fn, tcpc,
+			   "tcpc_event_%s", tcpc->desc.name);
+	if (IS_ERR(task)) {
+		ret = PTR_ERR(task);
+		pr_err("%s : create event thread failed %d\n",
+			__func__, ret);
+		tcpc->event_task = NULL;
+		return ret;
+	}
+	tcpc->event_task = task;
 
 	return 0;
 }

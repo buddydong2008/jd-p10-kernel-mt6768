@@ -1351,15 +1351,14 @@ static int tcpc_timer_thread_fn(void *data)
 
 int tcpci_timer_init(struct tcpc_device *tcpc)
 {
-	int i;
+	int i, ret;
+	struct task_struct *task;
 
 	pr_info("PD Timer number = %d\n", PD_TIMER_NR);
 
 	init_waitqueue_head(&tcpc->timer_wait_que);
 	tcpc->timer_tick = 0;
 	tcpc->timer_enable_mask = 0;
-	tcpc->timer_task = kthread_run(tcpc_timer_thread_fn, tcpc,
-				       "tcpc_timer_%s", tcpc->desc.name);
 	for (i = 0; i < PD_TIMER_NR; i++) {
 		hrtimer_init(&tcpc->tcpc_timer[i],
 					CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -1369,6 +1368,18 @@ int tcpci_timer_init(struct tcpc_device *tcpc)
 		wakeup_source_register(NULL, "tcpc_wakeup_wake_lock");
 	INIT_DELAYED_WORK(&tcpc->wake_up_work, wake_up_work_func);
 	alarm_init(&tcpc->wake_up_timer, ALARM_REALTIME, tcpc_timer_wakeup);
+	task = kthread_run(tcpc_timer_thread_fn, tcpc,
+			   "tcpc_timer_%s", tcpc->desc.name);
+	if (IS_ERR(task)) {
+		ret = PTR_ERR(task);
+		pr_err("%s : create timer thread failed %d\n",
+			__func__, ret);
+		wakeup_source_unregister(tcpc->wakeup_wake_lock);
+		tcpc->wakeup_wake_lock = NULL;
+		return ret;
+	}
+	tcpc->timer_task = task;
+	tcpc->timer_inited = true;
 
 	pr_info("%s : init OK\n", __func__);
 	return 0;
@@ -1377,6 +1388,8 @@ int tcpci_timer_init(struct tcpc_device *tcpc)
 int tcpci_timer_deinit(struct tcpc_device *tcpc)
 {
 	/* K269: idempotent teardown; also tolerate kthread_run() ERR_PTR. */
+	if (!tcpc->timer_inited)
+		return 0;
 	if (tcpc->timer_task) {
 		if (!IS_ERR(tcpc->timer_task))
 			kthread_stop(tcpc->timer_task);
@@ -1388,6 +1401,7 @@ int tcpci_timer_deinit(struct tcpc_device *tcpc)
 	cancel_delayed_work_sync(&tcpc->wake_up_work);
 	wakeup_source_unregister(tcpc->wakeup_wake_lock);
 	tcpc->wakeup_wake_lock = NULL;
+	tcpc->timer_inited = false;
 
 	pr_info("%s : de init OK\n", __func__);
 	return 0;

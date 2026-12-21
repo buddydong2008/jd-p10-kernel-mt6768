@@ -377,7 +377,9 @@ static void tcpc_device_release(struct device *dev)
 	tcpci_event_deinit(tcpc);
 #endif /* CONFIG_USB_POWER_DELIVERY */
 	/* Un-init timer thread */
-	tcpci_timer_deinit(tcpc);
+	/* K271: skip when tcpc_device_register() failed before timer init */
+	if (tcpc->timer_inited)
+		tcpci_timer_deinit(tcpc);
 	/* K261: drain queued non-blocking notify work before tcpc is freed */
 	if (tcpc->evt_wq) {
 		destroy_workqueue(tcpc->evt_wq);
@@ -456,6 +458,8 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 		/* K261: tcpc is devm-managed; only release the workqueue */
 		destroy_workqueue(tcpc->evt_wq);
 		tcpc->evt_wq = NULL;
+		/* K271: device_register() requires put_device() even on error */
+		put_device(&tcpc->dev);
 		return ERR_PTR(ret);
 	}
 
@@ -474,9 +478,19 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 	tcpc->detach_wake_lock =
 		wakeup_source_register(NULL, "tcpc_detach_wake_lock");
 
-	tcpci_timer_init(tcpc);
+	ret = tcpci_timer_init(tcpc);
+	if (ret < 0) {
+		pr_err("%s : init timer failed %d\n", __func__, ret);
+		device_unregister(&tcpc->dev);
+		return ERR_PTR(ret);
+	}
 #ifdef CONFIG_USB_POWER_DELIVERY
-	pd_core_init(tcpc);
+	ret = pd_core_init(tcpc);
+	if (ret < 0) {
+		pr_err("%s : init pd core failed %d\n", __func__, ret);
+		device_unregister(&tcpc->dev);
+		return ERR_PTR(ret);
+	}
 #endif /* CONFIG_USB_POWER_DELIVERY */
 
 	return tcpc;
@@ -576,6 +590,7 @@ static void tcpc_event_init_work(struct work_struct *work)
 #ifdef CONFIG_USB_POWER_DELIVERY
 	struct tcpc_device *tcpc = container_of(
 			work, struct tcpc_device, event_init_work.work);
+	int ret;
 #ifdef CONFIG_USB_PD_REV30
 	int retval;
 #endif /* CONFIG_USB_PD_REV30 */
@@ -586,8 +601,15 @@ static void tcpc_event_init_work(struct work_struct *work)
 	}
 
 	tcpci_lock_typec(tcpc);
-	if (!tcpc->event_task)
-		tcpci_event_init(tcpc);
+	if (!tcpc->event_task) {
+		ret = tcpci_event_init(tcpc);
+		if (ret < 0) {
+			tcpci_unlock_typec(tcpc);
+			TCPC_ERR("%s create event thread fail(%d)\n",
+				__func__, ret);
+			return;
+		}
+	}
 #ifdef CONFIG_USB_PD_WAIT_BC12
 #ifdef ADAPT_CHARGER_V1
 	tcpc->chg_psy = power_supply_get_by_name("charger");
