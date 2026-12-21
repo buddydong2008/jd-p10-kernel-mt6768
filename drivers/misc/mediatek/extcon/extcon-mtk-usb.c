@@ -708,71 +708,49 @@ static int jd_p1_event(struct notifier_block *nb, unsigned long event, void *dat
 }
 
 /*
- * K268: The vendor multi-bit notifier API has no partial-failure rollback and
- * its multi-bit unregister stops at the first error.  Register/unregister one
- * category at a time and track exactly which categories remain installed so
- * teardown cannot rely on a boolean that masks residual registrations.
+ * K270: register/unregister all required TCPC categories in one consumer call.
+ * tcpci_core owns an independent managed wrapper per category (the shared
+ * extcon->tcpc_nb.next is never linked into multiple chains), rolls back every
+ * category on partial failure, and accounts notifier_supply_num once for this
+ * consumer.  The mask still records the single successful consumer binding.
  */
 static int jd_p10_tcpc_unbind_mask(struct tcpc_device *tdev,
 				   struct mtk_extcon_info *extcon)
 {
-	static const unsigned int bits[] = {
-		TCP_NOTIFY_TYPE_USB,
-		TCP_NOTIFY_TYPE_VBUS,
-		TCP_NOTIFY_TYPE_MISC,
-	};
-	int i, err = 0, ret;
+	unsigned int mask = extcon->jd_tcpc_reg_mask;
+	int ret;
 
-	for (i = 0; i < ARRAY_SIZE(bits); i++) {
-		unsigned int bit = bits[i];
-
-		if (!(extcon->jd_tcpc_reg_mask & bit))
-			continue;
-		ret = unregister_tcp_dev_notifier(tdev, &extcon->tcpc_nb, bit);
-		if (ret == 0 || ret == -ENOENT) {
-			extcon->jd_tcpc_reg_mask &= ~bit;
-			continue;
-		}
-		dev_err(extcon->dev,
-			"JD_USB TCPC unbind bit 0x%x failed: %d\n",
-			bit, ret);
-		if (!err)
-			err = ret;
+	if (!mask)
+		return 0;
+	ret = unregister_tcp_dev_notifier(tdev, &extcon->tcpc_nb, mask);
+	if (ret == 0 || ret == -ENOENT) {
+		extcon->jd_tcpc_reg_mask = 0;
+		return 0;
 	}
-	return err;
+	dev_err(extcon->dev,
+		"JD_USB TCPC unbind mask 0x%x failed: %d\n", mask, ret);
+	return ret;
 }
 
 static int jd_p10_tcpc_bind(struct mtk_extcon_info *extcon,
 			    struct tcpc_device *tdev)
 {
-	static const unsigned int bits[] = {
-		TCP_NOTIFY_TYPE_USB,
-		TCP_NOTIFY_TYPE_VBUS,
-		TCP_NOTIFY_TYPE_MISC,
-	};
-	int i, ret, rb;
+	const unsigned int mask = TCP_NOTIFY_TYPE_USB |
+				  TCP_NOTIFY_TYPE_VBUS |
+				  TCP_NOTIFY_TYPE_MISC;
+	int ret;
 
+	if (extcon->jd_tcpc_reg_mask)
+		return 0;
 	extcon->tcpc_nb.notifier_call = jd_p1_event;
-	for (i = 0; i < ARRAY_SIZE(bits); i++) {
-		unsigned int bit = bits[i];
-
-		ret = register_tcp_dev_notifier(tdev, &extcon->tcpc_nb, bit);
-		if (ret < 0) {
-			dev_warn(extcon->dev,
-				 "JD_USB TCPC bind bit 0x%x failed: %d\n",
-				 bit, ret);
-			rb = jd_p10_tcpc_unbind_mask(tdev, extcon);
-			if (rb || extcon->jd_tcpc_reg_mask) {
-				dev_err(extcon->dev,
-					"JD_USB TCPC bind rollback incomplete mask=0x%x rb=%d; retaining tcpc_dev for teardown\n",
-					extcon->jd_tcpc_reg_mask, rb);
-				extcon->tcpc_dev = tdev;
-				return -EIO;
-			}
-			return ret;
-		}
-		extcon->jd_tcpc_reg_mask |= bit;
+	ret = register_tcp_dev_notifier(tdev, &extcon->tcpc_nb, mask);
+	if (ret < 0) {
+		dev_warn(extcon->dev,
+			 "JD_USB TCPC bind mask 0x%x failed: %d\n",
+			 mask, ret);
+		return ret;
 	}
+	extcon->jd_tcpc_reg_mask = mask;
 	extcon->tcpc_dev = tdev;
 	return 0;
 }
@@ -1756,10 +1734,10 @@ static void jd_p10_cleanup(struct mtk_extcon_info *extcon, bool release_irq)
 	 * entry guard) before the final unbind.  Once this returns no worker
 	 * can install another TCPC notifier. */
 	cancel_delayed_work_sync(&extcon->jd_work);
-	/* Final unbind after no producer can register again.  Each single-bit
-	 * unregister returns only after synchronize_srcu(), so an empty mask
-	 * proves every notifier node is removed and no jd_p1_event callback
-	 * remains in flight. */
+	/* Final unbind after no producer can register again.  K270's combined
+	 * unregister removes each category wrapper and waits for synchronize_srcu()
+	 * per category, so an empty mask proves every notifier node is removed and
+	 * no jd_p1_event callback remains in flight. */
 	ret = jd_p10_tcpc_unbind(extcon);
 	if (ret || extcon->jd_tcpc_reg_mask)
 		dev_err(extcon->dev,

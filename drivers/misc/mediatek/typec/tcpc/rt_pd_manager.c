@@ -598,75 +598,47 @@ out:
 }
 
 /*
- * K269: The vendor multi-bit register helper wraps each category in a
- * devm-managed srcu notifier stub and does not roll back earlier categories
- * on failure. Register one category at a time so each registration is a
- * direct srcu notifier block, and track exactly which categories remain
- * installed so probe unwind and remove can release them together with the
- * tcpc/chg_dev device references taken by class_find_device().
+ * K270: register/unregister all categories in one consumer call. tcpci_core
+ * allocates an independent managed notifier wrapper per category (never
+ * reusing nb->next across chains), rolls back every category on partial
+ * failure, and accounts notifier_supply_num once for this consumer.
  */
 static int rt_pd_manager_unbind_notifier(struct rt_pd_manager_data *rpmd)
 {
-	static const unsigned int bits[] = {
-		TCP_NOTIFY_TYPE_MODE,
-		TCP_NOTIFY_TYPE_VBUS,
-		TCP_NOTIFY_TYPE_USB,
-		TCP_NOTIFY_TYPE_MISC,
-	};
-	unsigned int i;
-	int ret, err = 0;
+	int ret;
 
 	if (!rpmd->tcpc)
 		return -ENODEV;
+	if (!rpmd->pd_nb_mask)
+		return 0;
 
-	for (i = 0; i < ARRAY_SIZE(bits); i++) {
-		unsigned int bit = bits[i];
-
-		if (!(rpmd->pd_nb_mask & bit))
-			continue;
-		ret = unregister_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb, bit);
-		if (ret == 0 || ret == -ENOENT) {
-			rpmd->pd_nb_mask &= ~bit;
-			continue;
-		}
-		dev_notice(rpmd->dev,
-			   "%s unbind notifier bit 0x%x fail(%d)\n",
-			   __func__, bit, ret);
-		if (!err)
-			err = ret;
+	ret = unregister_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb,
+					  rpmd->pd_nb_mask);
+	if (ret == 0 || ret == -ENOENT) {
+		rpmd->pd_nb_mask = 0;
+		return 0;
 	}
-	return err;
+	dev_notice(rpmd->dev,
+		   "%s unbind notifier mask=0x%x fail(%d)\n",
+		   __func__, rpmd->pd_nb_mask, ret);
+	return ret;
 }
 
 static int rt_pd_manager_bind_notifier(struct rt_pd_manager_data *rpmd)
 {
-	static const unsigned int bits[] = {
-		TCP_NOTIFY_TYPE_MODE,
-		TCP_NOTIFY_TYPE_VBUS,
-		TCP_NOTIFY_TYPE_USB,
-		TCP_NOTIFY_TYPE_MISC,
-	};
-	unsigned int i;
-	int ret, rb;
+	int ret;
 
 	rpmd->pd_nb.notifier_call = pd_tcp_notifier_call;
-	for (i = 0; i < ARRAY_SIZE(bits); i++) {
-		unsigned int bit = bits[i];
-
-		ret = register_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb, bit);
-		if (ret < 0) {
-			dev_notice(rpmd->dev,
-				   "%s bind notifier bit 0x%x fail(%d)\n",
-				   __func__, bit, ret);
-			rb = rt_pd_manager_unbind_notifier(rpmd);
-			if (rb || rpmd->pd_nb_mask)
-				dev_notice(rpmd->dev,
-					   "%s bind rollback incomplete mask=0x%x rb=%d\n",
-					   __func__, rpmd->pd_nb_mask, rb);
-			return ret;
-		}
-		rpmd->pd_nb_mask |= bit;
+	ret = register_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb,
+					TCP_NOTIFY_TYPE_ALL);
+	if (ret < 0) {
+		dev_notice(rpmd->dev,
+			   "%s bind notifier mask=0x%x fail(%d)\n",
+			   __func__, TCP_NOTIFY_TYPE_ALL, ret);
+		rpmd->pd_nb_mask = 0;
+		return ret;
 	}
+	rpmd->pd_nb_mask = TCP_NOTIFY_TYPE_ALL;
 	return 0;
 }
 
