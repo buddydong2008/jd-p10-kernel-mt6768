@@ -2169,10 +2169,12 @@ static void check_battery_exist(struct charger_manager *info)
 								"atag,boot", NULL);
 			if (!tag){
 				chr_err("%s: failed to get atag,boot\n", __func__);
+				of_node_put(boot_node);
 				return;
 			}
 			else
 				boot_mode = tag->bootmode;
+			of_node_put(boot_node);
 		}
 	}
 	if (is_disable_charger())
@@ -2394,6 +2396,7 @@ static void kpoc_power_off_check(struct charger_manager *info)
 			}
 			else
 				boot_mode = tag->bootmode;
+			of_node_put(boot_node);
 		}
 	}
 
@@ -4607,6 +4610,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 			}
 			else
 				boot_mode = tag->bootmode;
+			of_node_put(boot_node);
 		}
 	}
 	

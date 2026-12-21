@@ -248,6 +248,7 @@ static int mt_charger_online(struct mt_charger *mtk_chg)
 			}
 			else
 				boot_mode = tag->bootmode;
+			of_node_put(boot_node);
 		}
 	}
 
@@ -1395,6 +1396,7 @@ jd_after_supplies:
 				chr_err("%s: failed to get atag,boot\n", __func__);
 			else
 				boot_mode = tag->bootmode;
+			of_node_put(boot_node);
 		}
 	}
 	//ret = get_boot_mode();
