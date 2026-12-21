@@ -43,6 +43,7 @@
 
 /* PD */
 #include <tcpm.h>
+#include "../../../../misc/mediatek/typec/tcpc/inc/tcpci_core.h"
 
 
 struct mtk_pd_adapter_info {
@@ -380,7 +381,6 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 {
 	int ret = 0;
 	struct mtk_pd_adapter_info *info = NULL;
-	static bool is_deferred;
 
 	chr_err("%s\n", __func__);
 
@@ -394,7 +394,8 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 	info->adapter_dev = adapter_device_register(info->adapter_dev_name,
 		&pdev->dev, info, &adapter_ops, NULL);
 	if (IS_ERR_OR_NULL(info->adapter_dev)) {
-		ret = PTR_ERR(info->adapter_dev);
+		ret = IS_ERR(info->adapter_dev) ?
+			PTR_ERR(info->adapter_dev) : -ENODEV;
 		goto err_register_adapter_dev;
 	}
 
@@ -402,14 +403,8 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 
 	info->tcpc = tcpc_dev_get_by_name("type_c_port0");
 	if (info->tcpc == NULL) {
-		if (is_deferred == false) {
-			pr_info("%s: tcpc device not ready, defer\n", __func__);
-			is_deferred = true;
-			ret = -EPROBE_DEFER;
-		} else {
-			pr_info("%s: failed to get tcpc device\n", __func__);
-			ret = -EINVAL;
-		}
+		pr_info("%s: tcpc device not ready, defer\n", __func__);
+		ret = -EPROBE_DEFER;
 		goto err_get_tcpc_dev;
 	}
 
@@ -418,22 +413,45 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 				TCP_NOTIFY_TYPE_USB | TCP_NOTIFY_TYPE_MISC);
 	if (ret < 0) {
 		pr_info("%s: register tcpc notifer fail\n", __func__);
+		put_device(&info->tcpc->dev);
+		info->tcpc = NULL;
 		ret = -EINVAL;
 		goto err_get_tcpc_dev;
 	}
 
+	platform_set_drvdata(pdev, info);
 	return 0;
 
 err_get_tcpc_dev:
 	adapter_device_unregister(info->adapter_dev);
+	info->adapter_dev = NULL;
 err_register_adapter_dev:
 	devm_kfree(&pdev->dev, info);
 
 	return ret;
 }
 
-static int mtk_pd_adapter_remove(struct platform_device *dev)
+static int mtk_pd_adapter_remove(struct platform_device *pdev)
 {
+	struct mtk_pd_adapter_info *info = platform_get_drvdata(pdev);
+
+	if (!info)
+		return 0;
+
+	if (info->tcpc) {
+		if (info->pd_nb.notifier_call)
+			unregister_tcp_dev_notifier(info->tcpc, &info->pd_nb,
+				TCP_NOTIFY_TYPE_USB | TCP_NOTIFY_TYPE_MISC);
+		put_device(&info->tcpc->dev);
+		info->tcpc = NULL;
+	}
+
+	if (info->adapter_dev) {
+		adapter_device_unregister(info->adapter_dev);
+		info->adapter_dev = NULL;
+	}
+
+	platform_set_drvdata(pdev, NULL);
 	return 0;
 }
 
