@@ -832,13 +832,13 @@ int charger_manager_enable_chg_type_det(bool en)
 
 		chr_err("%s: chg1_dev is doing bc12\n", __func__);
 		ret = charger_dev_enable_chg_type_det(chg_dev, en);
-		if (ret < 0) {
+		if (ret < 0)
 			chr_err("%s: en chgdet fail, en = %d rc = %d\n", __func__, en, ret);
-			return ret;
-		}
+		/* K273: get_charger_by_name() returns a device reference */
+		put_device(&chg_dev->dev);
 	} else
 		chr_err("%s: charger_manager is null\n", __func__);
-	return 0;
+	return ret < 0 ? ret : 0;
 }
 
 int charger_manager_pd_is_online(void)
@@ -1069,8 +1069,13 @@ static dev_t charger_devno;
 
 static int is_slave_charger_exist(void)
 {
-	if (get_charger_by_name("secondary_chg") == NULL)
+	struct charger_device *chg_dev;
+
+	chg_dev = get_charger_by_name("secondary_chg");
+	if (chg_dev == NULL)
 		return 0;
+	/* K273: get_charger_by_name() returns a device reference */
+	put_device(&chg_dev->dev);
 	return 1;
 }
 
