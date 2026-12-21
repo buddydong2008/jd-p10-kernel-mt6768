@@ -366,6 +366,20 @@ struct tcpc_device *tcpc_dev_get_by_name(const char *name)
 }
 EXPORT_SYMBOL(tcpc_dev_get_by_name);
 
+#ifdef CONFIG_USB_PD_REV30
+/* K272: power_supply_get_by_name() takes a reference; drop it on every
+ * failure and teardown path so battery unregistration does not hit the
+ * use_cnt WARN and leak the battery device reference.
+ */
+static void tcpc_put_bat_psy(struct tcpc_device *tcpc)
+{
+	if (tcpc->bat_psy) {
+		power_supply_put(tcpc->bat_psy);
+		tcpc->bat_psy = NULL;
+	}
+}
+#endif /* CONFIG_USB_PD_REV30 */
+
 static void tcpc_device_release(struct device *dev)
 {
 	struct tcpc_device *tcpc = to_tcpc_device(dev);
@@ -385,6 +399,11 @@ static void tcpc_device_release(struct device *dev)
 		destroy_workqueue(tcpc->evt_wq);
 		tcpc->evt_wq = NULL;
 	}
+
+#ifdef CONFIG_USB_PD_REV30
+	/* K272: fallback if tcpc_device_unregister() did not run */
+	tcpc_put_bat_psy(tcpc);
+#endif /* CONFIG_USB_PD_REV30 */
 
 	/* K269: freeing a wakeup source while the event/timer threads can still
 	 * call __pm_wakeup_event() is a use-after-free.  The threads, timers and
@@ -644,6 +663,8 @@ static void tcpc_event_init_work(struct work_struct *work)
 	retval = power_supply_reg_notifier(&tcpc->bat_nb);
 	if (retval < 0) {
 		pr_err("%s register power supply notifier fail\n", __func__);
+		tcpc->bat_nb_registered = false;
+		tcpc_put_bat_psy(tcpc);
 	} else {
 		tcpc->bat_nb_registered = true;
 	}
@@ -916,6 +937,10 @@ void tcpc_device_unregister(struct device *dev, struct tcpc_device *tcpc)
 		tcpc->bat_nb_registered = false;
 	}
 	cancel_delayed_work_sync(&tcpc->bat_update_work);
+	/* K272: notifier is gone and pending work is drained; drop the
+	 * battery reference acquired in tcpc_event_init_work().
+	 */
+	tcpc_put_bat_psy(tcpc);
 #endif /* CONFIG_USB_PD_REV30 */
 
 	tcpc_typec_deinit(tcpc);
