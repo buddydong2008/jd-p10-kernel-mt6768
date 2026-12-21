@@ -41,6 +41,7 @@ struct rt_pd_manager_data {
 #endif /* CONFIG_MTK_CHARGER */
 	struct tcpc_device *tcpc;
 	struct notifier_block pd_nb;
+	unsigned int pd_nb_mask;
 #ifdef CONFIG_WATER_DETECTION
 	bool tcpc_kpoc;
 #endif /* CONFIG_WATER_DETECTION */
@@ -596,6 +597,79 @@ out:
 	return ret;
 }
 
+/*
+ * K269: The vendor multi-bit register helper wraps each category in a
+ * devm-managed srcu notifier stub and does not roll back earlier categories
+ * on failure. Register one category at a time so each registration is a
+ * direct srcu notifier block, and track exactly which categories remain
+ * installed so probe unwind and remove can release them together with the
+ * tcpc/chg_dev device references taken by class_find_device().
+ */
+static int rt_pd_manager_unbind_notifier(struct rt_pd_manager_data *rpmd)
+{
+	static const unsigned int bits[] = {
+		TCP_NOTIFY_TYPE_MODE,
+		TCP_NOTIFY_TYPE_VBUS,
+		TCP_NOTIFY_TYPE_USB,
+		TCP_NOTIFY_TYPE_MISC,
+	};
+	unsigned int i;
+	int ret, err = 0;
+
+	if (!rpmd->tcpc)
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(bits); i++) {
+		unsigned int bit = bits[i];
+
+		if (!(rpmd->pd_nb_mask & bit))
+			continue;
+		ret = unregister_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb, bit);
+		if (ret == 0 || ret == -ENOENT) {
+			rpmd->pd_nb_mask &= ~bit;
+			continue;
+		}
+		dev_notice(rpmd->dev,
+			   "%s unbind notifier bit 0x%x fail(%d)\n",
+			   __func__, bit, ret);
+		if (!err)
+			err = ret;
+	}
+	return err;
+}
+
+static int rt_pd_manager_bind_notifier(struct rt_pd_manager_data *rpmd)
+{
+	static const unsigned int bits[] = {
+		TCP_NOTIFY_TYPE_MODE,
+		TCP_NOTIFY_TYPE_VBUS,
+		TCP_NOTIFY_TYPE_USB,
+		TCP_NOTIFY_TYPE_MISC,
+	};
+	unsigned int i;
+	int ret, rb;
+
+	rpmd->pd_nb.notifier_call = pd_tcp_notifier_call;
+	for (i = 0; i < ARRAY_SIZE(bits); i++) {
+		unsigned int bit = bits[i];
+
+		ret = register_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb, bit);
+		if (ret < 0) {
+			dev_notice(rpmd->dev,
+				   "%s bind notifier bit 0x%x fail(%d)\n",
+				   __func__, bit, ret);
+			rb = rt_pd_manager_unbind_notifier(rpmd);
+			if (rb || rpmd->pd_nb_mask)
+				dev_notice(rpmd->dev,
+					   "%s bind rollback incomplete mask=0x%x rb=%d\n",
+					   __func__, rpmd->pd_nb_mask, rb);
+			return ret;
+		}
+		rpmd->pd_nb_mask |= bit;
+	}
+	return 0;
+}
+
 static int rt_pd_manager_probe(struct platform_device *pdev)
 {
 	int ret = 0;
@@ -663,9 +737,7 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 		goto err_init_typec;
 	}
 
-	rpmd->pd_nb.notifier_call = pd_tcp_notifier_call;
-	ret = register_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb,
-					TCP_NOTIFY_TYPE_ALL);
+	ret = rt_pd_manager_bind_notifier(rpmd);
 	if (ret < 0) {
 		dev_notice(rpmd->dev, "%s register tcpc notifier fail(%d)\n",
 				      __func__, ret);
@@ -677,8 +749,12 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 	return 0;
 
 err_reg_tcpc_notifier:
+	rt_pd_manager_unbind_notifier(rpmd);
 	typec_unregister_port(rpmd->typec_port);
+	rpmd->typec_port = NULL;
 err_init_typec:
+	put_device(&rpmd->tcpc->dev);
+	rpmd->tcpc = NULL;
 err_get_tcpc_dev:
 #ifdef CONFIG_MTK_CHARGER
 #ifdef ADAPT_CHARGER_V1
@@ -686,9 +762,12 @@ err_get_chg_consumer:
 #else
 #ifdef CONFIG_WATER_DETECTION
 	power_supply_put(rpmd->chg_psy);
+	rpmd->chg_psy = NULL;
 err_get_chg_psy:
 #endif /* CONFIG_WATER_DETECTION */
 #endif /* ADAPT_CHARGER_V1 */
+	put_device(&rpmd->chg_dev->dev);
+	rpmd->chg_dev = NULL;
 err_get_chg_dev:
 #endif /* CONFIG_MTK_CHARGER */
 	return ret;
@@ -702,20 +781,30 @@ static int rt_pd_manager_remove(struct platform_device *pdev)
 	if (!rpmd)
 		return -EINVAL;
 
-	ret = unregister_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb,
-					  TCP_NOTIFY_TYPE_ALL);
+	ret = rt_pd_manager_unbind_notifier(rpmd);
 	if (ret < 0)
 		dev_notice(rpmd->dev, "%s unregister tcpc notifier fail(%d)\n",
 				      __func__, ret);
 
 	typec_unregister_port(rpmd->typec_port);
+	rpmd->typec_port = NULL;
 #ifdef CONFIG_MTK_CHARGER
 #ifndef ADAPT_CHARGER_V1
 #ifdef CONFIG_WATER_DETECTION
 	power_supply_put(rpmd->chg_psy);
+	rpmd->chg_psy = NULL;
 #endif /* CONFIG_WATER_DETECTION */
 #endif /* ADAPT_CHARGER_V */
+	/* K269: drop the class_find_device() references taken in probe. */
+	put_device(&rpmd->tcpc->dev);
+	rpmd->tcpc = NULL;
+	put_device(&rpmd->chg_dev->dev);
+	rpmd->chg_dev = NULL;
+#else
+	put_device(&rpmd->tcpc->dev);
+	rpmd->tcpc = NULL;
 #endif /* CONFIG_MTK_CHARGER */
+	platform_set_drvdata(pdev, NULL);
 
 	return ret;
 }

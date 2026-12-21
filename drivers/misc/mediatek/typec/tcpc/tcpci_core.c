@@ -383,6 +383,19 @@ static void tcpc_device_release(struct device *dev)
 		destroy_workqueue(tcpc->evt_wq);
 		tcpc->evt_wq = NULL;
 	}
+
+	/* K269: freeing a wakeup source while the event/timer threads can still
+	 * call __pm_wakeup_event() is a use-after-free.  The threads, timers and
+	 * notify work are quiesced before any wakeup source is released here.
+	 */
+#ifdef CONFIG_USB_PD_REV30
+	wakeup_source_unregister(tcpc->pd_port.pps_request_wake_lock);
+	tcpc->pd_port.pps_request_wake_lock = NULL;
+#endif /* CONFIG_USB_PD_REV30 */
+	wakeup_source_unregister(tcpc->detach_wake_lock);
+	tcpc->detach_wake_lock = NULL;
+	wakeup_source_unregister(tcpc->attach_wake_lock);
+	tcpc->attach_wake_lock = NULL;
 	/* Un-init Mutex */
 	/* Do initialization */
 }
@@ -858,11 +871,28 @@ void tcpc_device_unregister(struct device *dev, struct tcpc_device *tcpc)
 
 	tcpc_typec_deinit(tcpc);
 
+	/* K269: tcpc is devm-managed, but consumers may still hold device
+	 * references from class_find_device(), so tcpc_device_release() can be
+	 * deferred past driver teardown.  Quiesce the event/timer threads and
+	 * drain notify work here, before the driver frees ops/regmap, then
+	 * release the wakeup sources only after no thread can use them.
+	 */
+#ifdef CONFIG_USB_POWER_DELIVERY
+	tcpci_event_deinit(tcpc);
+#endif /* CONFIG_USB_POWER_DELIVERY */
+	tcpci_timer_deinit(tcpc);
+	if (tcpc->evt_wq) {
+		destroy_workqueue(tcpc->evt_wq);
+		tcpc->evt_wq = NULL;
+	}
 #ifdef CONFIG_USB_PD_REV30
 	wakeup_source_unregister(tcpc->pd_port.pps_request_wake_lock);
+	tcpc->pd_port.pps_request_wake_lock = NULL;
 #endif /* CONFIG_USB_PD_REV30 */
 	wakeup_source_unregister(tcpc->detach_wake_lock);
+	tcpc->detach_wake_lock = NULL;
 	wakeup_source_unregister(tcpc->attach_wake_lock);
+	tcpc->attach_wake_lock = NULL;
 
 	device_unregister(&tcpc->dev);
 

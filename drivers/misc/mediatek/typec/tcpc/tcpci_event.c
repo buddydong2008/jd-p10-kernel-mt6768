@@ -1333,8 +1333,14 @@ int tcpci_event_init(struct tcpc_device *tcpc)
 
 int tcpci_event_deinit(struct tcpc_device *tcpc)
 {
-	if (tcpc->event_task != NULL)
-		kthread_stop(tcpc->event_task);
+	/* K269: kthread_run() returns ERR_PTR on failure and unregister/release
+	 * may both call this helper; make it idempotent and error-safe.
+	 */
+	if (tcpc->event_task) {
+		if (!IS_ERR(tcpc->event_task))
+			kthread_stop(tcpc->event_task);
+		tcpc->event_task = NULL;
+	}
 
 	return 0;
 }

@@ -1376,12 +1376,18 @@ int tcpci_timer_init(struct tcpc_device *tcpc)
 
 int tcpci_timer_deinit(struct tcpc_device *tcpc)
 {
-	kthread_stop(tcpc->timer_task);
+	/* K269: idempotent teardown; also tolerate kthread_run() ERR_PTR. */
+	if (tcpc->timer_task) {
+		if (!IS_ERR(tcpc->timer_task))
+			kthread_stop(tcpc->timer_task);
+		tcpc->timer_task = NULL;
+	}
 	mutex_lock(&tcpc->timer_lock);
 	tcpc_reset_timer_range(tcpc, 0, PD_TIMER_NR);
 	mutex_unlock(&tcpc->timer_lock);
 	cancel_delayed_work_sync(&tcpc->wake_up_work);
 	wakeup_source_unregister(tcpc->wakeup_wake_lock);
+	tcpc->wakeup_wake_lock = NULL;
 
 	pr_info("%s : de init OK\n", __func__);
 	return 0;
