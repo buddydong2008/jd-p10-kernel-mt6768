@@ -111,6 +111,7 @@ static inline int pd_parse_pdata_bats(
 
 		pd_parse_pdata_bat_info(
 			pd_port, sub, &pd_port->fix_bat_info[i]);
+		of_node_put(sub);
 	}
 
 	for (i = 0; i < pd_port->bat_nr; i++) {
@@ -218,6 +219,7 @@ static inline int pd_parse_pdata_countries(
 
 		ret = pd_parse_pdata_country(pd_port,  sub,
 			&pd_port->country_info[i]);
+		of_node_put(sub);
 		if (ret < 0)
 			return ret;
 	}
@@ -428,18 +430,23 @@ static int pd_parse_pdata(struct pd_port *pd_port)
 
 #ifdef CONFIG_USB_PD_REV30_BAT_INFO
 		ret = pd_parse_pdata_bats(pd_port, np);
-		if (ret < 0)
+		if (ret < 0) {
+			of_node_put(np);
 			return ret;
+		}
 #endif	/* CONFIG_USB_PD_REV30_BAT_INFO */
 
 #ifdef CONFIG_USB_PD_REV30_COUNTRY_AUTHORITY
 		ret = pd_parse_pdata_countries(pd_port, np);
-		if (ret < 0)
+		if (ret < 0) {
+			of_node_put(np);
 			return ret;
+		}
 #endif	/* CONFIG_USB_PD_REV30_COUNTRY_AUTHORITY */
 
 		pd_parse_pdata_src_cap_ext(pd_port, np);
 		pd_parse_pdata_mfrs(pd_port, np);
+		of_node_put(np);
 	}
 
 	return 0;
@@ -505,6 +512,8 @@ static void pd_core_power_flags_init(struct pd_port *pd_port)
 		pr_err("%s get dr_check data fail\n", __func__);
 
 	pr_info("dpm_caps = 0x%08x\n", pd_port->dpm_caps);
+
+	of_node_put(np);
 
 	src_flag = 0;
 	if (pd_port->dpm_caps & DPM_CAP_LOCAL_DR_POWER)
