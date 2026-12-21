@@ -167,12 +167,19 @@ static inline int pd_parse_pdata_country(
 
 	temp_u32 = devm_kzalloc(&pd_port->tcpc->dev,
 		sizeof(u32)*country_info->len, GFP_KERNEL);
+	if (!temp_u32) {
+		pr_err("%s get country temp memory fail\n", __func__);
+		return -ENOMEM;
+	}
 
 	ret = of_property_read_u32_array(sub, "pd,country_data",
 		temp_u32,
 		country_info->len);
-	if (ret < 0)
+	if (ret < 0) {
 		pr_err("%s get country data fail\n", __func__);
+		devm_kfree(&pd_port->tcpc->dev, temp_u32);
+		return ret;
+	}
 
 	for (j = 0; j < country_info->len; j++)
 		country_info->data[j] = (uint8_t) temp_u32[j];
@@ -353,6 +360,7 @@ static inline void pd_parse_pdata_mfrs(
 static int pd_parse_pdata(struct pd_port *pd_port)
 {
 	u32 val;
+	u32 nr;
 	struct device_node *np;
 	int ret = 0, i;
 
@@ -360,14 +368,22 @@ static int pd_parse_pdata(struct pd_port *pd_port)
 	np = of_get_child_by_name(pd_port->tcpc->dev.of_node, "pd-data");
 
 	if (np) {
-		ret = of_property_read_u32(np, "pd,source-pdo-size",
-				(u32 *)&pd_port->local_src_cap_default.nr);
-		if (ret < 0)
+		nr = 0;
+		ret = of_property_read_u32(np, "pd,source-pdo-size", &nr);
+		if (ret < 0) {
 			pr_err("%s get source pdo size fail\n", __func__);
+			nr = 0;
+		} else if (nr > ARRAY_SIZE(pd_port->local_src_cap_default.pdos)) {
+			pr_err("%s source pdo nr %u exceeds %u\n", __func__,
+				nr, (unsigned int)ARRAY_SIZE(pd_port->local_src_cap_default.pdos));
+			of_node_put(np);
+			return -EINVAL;
+		}
+		pd_port->local_src_cap_default.nr = nr;
 
 		ret = of_property_read_u32_array(np, "pd,source-pdo-data",
 			(u32 *)pd_port->local_src_cap_default.pdos,
-			pd_port->local_src_cap_default.nr);
+			nr);
 		if (ret < 0)
 			pr_err("%s get source pdo data fail\n", __func__);
 
@@ -377,14 +393,22 @@ static int pd_parse_pdata(struct pd_port *pd_port)
 				pd_port->local_src_cap_default.pdos[i]);
 		}
 
-		ret = of_property_read_u32(np, "pd,sink-pdo-size",
-					(u32 *)&pd_port->local_snk_cap.nr);
-		if (ret < 0)
+		nr = 0;
+		ret = of_property_read_u32(np, "pd,sink-pdo-size", &nr);
+		if (ret < 0) {
 			pr_err("%s get sink pdo size fail\n", __func__);
+			nr = 0;
+		} else if (nr > ARRAY_SIZE(pd_port->local_snk_cap.pdos)) {
+			pr_err("%s sink pdo nr %u exceeds %u\n", __func__,
+				nr, (unsigned int)ARRAY_SIZE(pd_port->local_snk_cap.pdos));
+			of_node_put(np);
+			return -EINVAL;
+		}
+		pd_port->local_snk_cap.nr = nr;
 
 		ret = of_property_read_u32_array(np, "pd,sink-pdo-data",
 			(u32 *)pd_port->local_snk_cap.pdos,
-				pd_port->local_snk_cap.nr);
+				nr);
 		if (ret < 0)
 			pr_err("%s get sink pdo data fail\n", __func__);
 
@@ -404,12 +428,20 @@ static int pd_parse_pdata(struct pd_port *pd_port)
 		pd_port->local_snk_cap_nr_pd30 = pd_port->local_snk_cap.nr;
 #endif	/* CONFIG_USB_PD_REV30_PPS_SINK */
 
-		ret = of_property_read_u32(np, "pd,id-vdo-size",
-					(u32 *)&pd_port->id_vdo_nr);
-		if (ret < 0)
+		nr = 0;
+		ret = of_property_read_u32(np, "pd,id-vdo-size", &nr);
+		if (ret < 0) {
 			pr_err("%s get id vdo size fail\n", __func__);
+			nr = 0;
+		} else if (nr > ARRAY_SIZE(pd_port->id_vdos)) {
+			pr_err("%s id vdo nr %u exceeds %u\n", __func__,
+				nr, (unsigned int)ARRAY_SIZE(pd_port->id_vdos));
+			of_node_put(np);
+			return -EINVAL;
+		}
+		pd_port->id_vdo_nr = nr;
 		ret = of_property_read_u32_array(np, "pd,id-vdo-data",
-			(u32 *)pd_port->id_vdos, pd_port->id_vdo_nr);
+			(u32 *)pd_port->id_vdos, nr);
 		if (ret < 0)
 			pr_err("%s get id vdo data fail\n", __func__);
 
