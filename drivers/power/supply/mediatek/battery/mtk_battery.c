@@ -556,14 +556,16 @@ void battery_update_psd(struct battery_data *bat_data)
 
 void otg_thermal_limit(void)
 {
-	static struct charger_device *primary_charger;
+	struct charger_device *primary_charger;
+
 	if (otg_ibat_limit == 1) {
 		pr_err("ibat limit otg. skip thermal limit otg current\n");
 		return;
 	}
+	primary_charger = get_charger_by_name("primary_chg");
 	if (!primary_charger) {
 		pr_err("primary_charger is NULL\n");
-		primary_charger = get_charger_by_name("primary_chg");
+		return;
 	}
 
 	if (otg_limit == 1) {
@@ -571,6 +573,7 @@ void otg_thermal_limit(void)
 	} else if (otg_limit == 0) {
 		charger_dev_set_otg_current(primary_charger, 1800000);
 	}
+	put_device(&primary_charger->dev);
 }
 
 static int battery_get_property(struct power_supply *psy,
@@ -583,9 +586,7 @@ static int battery_get_property(struct power_supply *psy,
 	int input_suspend;
 	int qmax = 5020 * 1000;
 	u32 type;
-	static struct charger_device *primary_charger;
 	struct battery_data *data = container_of(psy->desc, struct battery_data, psd);
-	primary_charger = get_charger_by_name("primary_chg");
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = data->BAT_STATUS;
@@ -610,10 +611,20 @@ static int battery_get_property(struct power_supply *psy,
 		cycle_count = gm.bat_cycle;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
-		charger_dev_get_charger_type(primary_charger, &type);
-		if (type > 3 || type < 0)
-			type = 0;
-		val->intval = type;
+		{
+			struct charger_device *primary_charger =
+				get_charger_by_name("primary_chg");
+
+			if (!primary_charger) {
+				val->intval = 0;
+				break;
+			}
+			charger_dev_get_charger_type(primary_charger, &type);
+			put_device(&primary_charger->dev);
+			if (type > 3 || type < 0)
+				type = 0;
+			val->intval = type;
+		}
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		/* 1 = META_BOOT, 4 = FACTORY_BOOT 5=ADVMETA_BOOT */
@@ -838,15 +849,15 @@ bool fg_interrupt_check(void)
 
 void battery_update(struct battery_data *bat_data)
 {
-	static struct charger_device *primary_charger;
+	struct charger_device *primary_charger;
 	struct power_supply *bat_psy = bat_data->psy;
 	bool chg_done = false;
 
-	if (!primary_charger) {
-		pr_err("primary_charger is NULL\n");
-		primary_charger = get_charger_by_name("primary_chg");
+	primary_charger = get_charger_by_name("primary_chg");
+	if (primary_charger) {
+		charger_dev_is_charging_done(primary_charger, &chg_done);
+		put_device(&primary_charger->dev);
 	}
-	charger_dev_is_charging_done(primary_charger, &chg_done);
 
 	bat_data->BAT_TECHNOLOGY = POWER_SUPPLY_TECHNOLOGY_LIPO;
 	bat_data->BAT_HEALTH = POWER_SUPPLY_HEALTH_GOOD;
@@ -4603,26 +4614,36 @@ static const struct file_operations adc_cali_fops = {
 /*************************************/
 static void otg_boost_limit_work(struct work_struct *work)
 {
-	static struct charger_device *primary_charger;
+	struct charger_device *primary_charger = NULL;
 	static int count_high;
 	static int count_low;
 	int fgcurrent = 0;
 	bool b_ischarging = 0;
 	int current_now;
+
+	/*
+	 * K284: this work is armed unconditionally from battery_probe, but the
+	 * reverse-limit property is only written by userspace when OTG boost is
+	 * actually requested. Do not touch the charger (or flood the log with
+	 * "set otg current") while the port is a sink.
+	 */
+	if (otg_limit < 0)
+		goto reschedule;
+
+	primary_charger = get_charger_by_name("primary_chg");
+	if (!primary_charger)
+		goto reschedule;
+
 	b_ischarging = gauge_get_current(&fgcurrent);
 	if (b_ischarging == true)
 		fgcurrent = 0 - fgcurrent;
 
 	current_now = fgcurrent * 100;
-	pr_err("dhx--state:%d--current now = %d\n", b_ischarging, current_now);
-	if (!primary_charger) {
-		pr_err("primary_charger is NULL\n");
-		primary_charger = get_charger_by_name("primary_chg");
-	}
+	pr_debug("dhx--state:%d--current now = %d\n", b_ischarging, current_now);
+
 	if (otg_limit == 1) {
-		pr_err("phone is to high skip batterty otg boost check\n");
-		schedule_delayed_work(&otg_boost_current_work, msecs_to_jiffies(10000));
-		return;
+		pr_debug("phone is to high skip batterty otg boost check\n");
+		goto reschedule_put;
 	}
 
 	if (count_low > 888888)
@@ -4641,12 +4662,16 @@ static void otg_boost_limit_work(struct work_struct *work)
 	if (count_low >= 6)	{
 		charger_dev_set_otg_current(primary_charger, 1800000);
 		otg_ibat_limit = 0;
-		pr_err("dhx---set otg current 1.8A\n");
+		pr_debug("dhx---set otg current 1.8A\n");
 	} else if (count_high == 6)	{
 		charger_dev_set_otg_current(primary_charger, 1000000);
 		otg_ibat_limit = 1;
-		pr_err("dhx---set otg current 1A\n");
+		pr_debug("dhx---set otg current 1A\n");
 	}
+
+reschedule_put:
+	put_device(&primary_charger->dev);
+reschedule:
 	schedule_delayed_work(&otg_boost_current_work, msecs_to_jiffies(10000));
 }
 
