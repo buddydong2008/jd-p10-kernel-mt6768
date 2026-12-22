@@ -557,6 +557,7 @@ void battery_update_psd(struct battery_data *bat_data)
 void otg_thermal_limit(void)
 {
 	struct charger_device *primary_charger;
+	int ret = 0;
 
 	if (otg_ibat_limit == 1) {
 		pr_err("ibat limit otg. skip thermal limit otg current\n");
@@ -569,10 +570,12 @@ void otg_thermal_limit(void)
 	}
 
 	if (otg_limit == 1) {
-		charger_dev_set_otg_current(primary_charger, 1000000);
+		ret = charger_dev_set_otg_current(primary_charger, 1000000);
 	} else if (otg_limit == 0) {
-		charger_dev_set_otg_current(primary_charger, 1800000);
+		ret = charger_dev_set_otg_current(primary_charger, 1800000);
 	}
+	if (ret < 0)
+		pr_debug("otg thermal current set failed: %d\n", ret);
 	put_device(&primary_charger->dev);
 }
 
@@ -585,7 +588,7 @@ static int battery_get_property(struct power_supply *psy,
 	bool b_ischarging = 0;
 	int input_suspend;
 	int qmax = 5020 * 1000;
-	u32 type;
+	u32 type = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
 	struct battery_data *data = container_of(psy->desc, struct battery_data, psd);
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -614,16 +617,17 @@ static int battery_get_property(struct power_supply *psy,
 		{
 			struct charger_device *primary_charger =
 				get_charger_by_name("primary_chg");
+			int ret;
 
 			if (!primary_charger) {
-				val->intval = 0;
+				val->intval = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
 				break;
 			}
-			charger_dev_get_charger_type(primary_charger, &type);
+			ret = charger_dev_get_charger_type(primary_charger, &type);
 			put_device(&primary_charger->dev);
-			if (type > 3 || type < 0)
-				type = 0;
-			val->intval = type;
+			if (ret < 0 || type > POWER_SUPPLY_CHARGE_TYPE_TAPER)
+				type = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
+			val->intval = (int)type;
 		}
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
@@ -4620,6 +4624,7 @@ static void otg_boost_limit_work(struct work_struct *work)
 	int fgcurrent = 0;
 	bool b_ischarging = 0;
 	int current_now;
+	int ret;
 
 	/*
 	 * K284: this work is armed unconditionally from battery_probe, but the
@@ -4660,13 +4665,21 @@ static void otg_boost_limit_work(struct work_struct *work)
 	}
 
 	if (count_low >= 6)	{
-		charger_dev_set_otg_current(primary_charger, 1800000);
-		otg_ibat_limit = 0;
-		pr_debug("dhx---set otg current 1.8A\n");
+		ret = charger_dev_set_otg_current(primary_charger, 1800000);
+		if (!ret) {
+			otg_ibat_limit = 0;
+			pr_debug("dhx---set otg current 1.8A\n");
+		} else {
+			pr_debug("dhx---set otg current 1.8A failed: %d\n", ret);
+		}
 	} else if (count_high == 6)	{
-		charger_dev_set_otg_current(primary_charger, 1000000);
-		otg_ibat_limit = 1;
-		pr_debug("dhx---set otg current 1A\n");
+		ret = charger_dev_set_otg_current(primary_charger, 1000000);
+		if (!ret) {
+			otg_ibat_limit = 1;
+			pr_debug("dhx---set otg current 1A\n");
+		} else {
+			pr_debug("dhx---set otg current 1A failed: %d\n", ret);
+		}
 	}
 
 reschedule_put:
