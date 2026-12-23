@@ -80,8 +80,9 @@ struct sgm4154x {
 	/* K229: fail closed if EN_HIZ restore could not be verified. */
 	bool dpdm_hiz_fault;
 	struct mutex dpdm_lock;
+	struct mutex otg_lock;
 	struct wakeup_source *otg_ws;
-	/* K293: mirrors OEM otg_enabled flag (0xffffff8009d531a0). */
+	/* K295: last successful REG01 bit5 state (guarded by otg_lock), not a request. */
 	bool otg_enabled;
 };
 
@@ -871,21 +872,29 @@ static int sgm_enable_otg(struct charger_device *chg, bool en)
 	struct sgm4154x *sgm = charger_get_data(chg);
 	int ret;
 
-	/* OEM sgm4154x_enable_otg @0xffffff8008bef8a4: store otg_enabled
-	 * first, then REG01 bit5, then always touch the OTG wakelock even on
-	 * a failed update (the OEM returns the update result).
+	/* K295: serialize with the sgm_dump_registers guard and only record
+	 * otg_enabled + touch the wakelock after the REG01 bit5 write succeeds.
+	 * The OEM sequence (flag first, then unconditional wake) is intentionally
+	 * not copied: its flag is a request bit, not evidence of hardware state.
 	 */
-	WRITE_ONCE(sgm->otg_enabled, !!en);
+	mutex_lock(&sgm->otg_lock);
 	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(5), en ? BIT(5) : 0);
-	if (sgm->otg_ws) {
-		if (en)
-			__pm_stay_awake(sgm->otg_ws);
-		else
-			__pm_relax(sgm->otg_ws);
-	}
-	if (!ret)
+	if (!ret) {
+		WRITE_ONCE(sgm->otg_enabled, !!en);
+		if (sgm->otg_ws) {
+			if (en)
+				__pm_stay_awake(sgm->otg_ws);
+			else
+				__pm_relax(sgm->otg_ws);
+		}
 		dev_info_ratelimited(&sgm->client->dev, "otg %s\n",
 				     en ? "enabled" : "disabled");
+	} else {
+		dev_err_ratelimited(&sgm->client->dev,
+				    "K295 otg %s write failed: %d\n",
+				    en ? "enable" : "disable", ret);
+	}
+	mutex_unlock(&sgm->otg_lock);
 	return ret;
 }
 
@@ -1024,7 +1033,7 @@ static int sgm_dump_registers(struct charger_device *chg)
 {
 	struct sgm4154x *sgm = charger_get_data(chg);
 	u8 vals[16];
-	int i, val, failed = 0;
+	int i, val, failed = 0, rc;
 
 	memset(vals, 0, sizeof(vals));
 	for (i = 0; i < 16; i++) {
@@ -1038,10 +1047,21 @@ static int sgm_dump_registers(struct charger_device *chg)
 		}
 		/* OEM @0xffffff8008befa38..fa68: after REG08, if its value is
 		 * >= 0xE0 while our OTG flag is clear, clear REG01 bit5
-		 * (defensive against a stale OTG enable bit). Return ignored.
+		 * (defensive against a stale OTG enable bit). K295: serialized
+		 * against sgm_enable_otg and the write error is propagated.
 		 */
-		if (i == 8 && vals[i] >= 0xe0 && !READ_ONCE(sgm->otg_enabled))
-			sgm_update_bits(sgm, SGM_CTRL, BIT(5), 0);
+		if (i == 8 && vals[i] >= 0xe0) {
+			mutex_lock(&sgm->otg_lock);
+			if (!READ_ONCE(sgm->otg_enabled)) {
+				rc = sgm_update_bits(sgm, SGM_CTRL, BIT(5), 0);
+				if (rc) {
+					dev_err(&sgm->client->dev,
+						"K295 dump OTG guard write failed: %d\n", rc);
+					failed = 1;
+				}
+			}
+			mutex_unlock(&sgm->otg_lock);
+		}
 	}
 	dev_info(&sgm->client->dev, "regs %*ph\n", 16, vals);
 	return failed;
@@ -1526,6 +1546,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	sgm->client = client;
 	mutex_init(&sgm->io_lock);
 	mutex_init(&sgm->dpdm_lock);
+	mutex_init(&sgm->otg_lock);
 	sgm->otg_ws = wakeup_source_register(NULL, "sgm415xx_otg_wakelock");
 	if (!sgm->otg_ws)
 		return -ENOMEM;
