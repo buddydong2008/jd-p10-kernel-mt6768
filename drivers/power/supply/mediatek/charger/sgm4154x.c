@@ -40,6 +40,9 @@ extern void jd_p10_bc11_ready_gate(void);
 #define SGM_ID		0x0b
 #define SGM_PG		BIT(2)
 #define SGM_VBUS_GD	BIT(7)
+/* K301: REG0A bit0 IINDPM_INT_MASK (datasheet Table 17, p39): 0 allows
+ * IINDPM DPM event nINT pulses, 1 masks them while hardware DPM still acts. */
+#define SGM_IINDPM_INT_MASK	BIT(0)
 
 /* All ring accesses are serialized by io_lock. No additional bus traffic. */
 #define SGM_EVENTS 64
@@ -1106,12 +1109,22 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x04);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
+	if (!ret)
+		/* K301: mask only the IINDPM DPM event pulse in REG0A bit0;
+		 * hardware input-current regulation (IINDPM) is unchanged. */
+		ret = sgm_update_bits_verified(sgm, SGM_VBUS,
+					       SGM_IINDPM_INT_MASK,
+					       SGM_IINDPM_INT_MASK,
+					       SGM_VERIFY_RETRIES);
 	mutex_unlock(&sgm->dpdm_lock);
 	if (ret)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
-	else
+	else {
 		dev_info(&sgm->client->dev,
 			 "active charge control: watchdog off, pre/term=180 mA, VRECHG=200 mV, OVP=11\n");
+		dev_info(&sgm->client->dev,
+			 "K301: IINDPM DPM nINT pulse masked (REG0A bit0=1)\n");
+	}
 	return ret;
 }
 #endif
