@@ -81,6 +81,8 @@ struct sgm4154x {
 	bool dpdm_hiz_fault;
 	struct mutex dpdm_lock;
 	struct wakeup_source *otg_ws;
+	/* K293: mirrors OEM otg_enabled flag (0xffffff8009d531a0). */
+	bool otg_enabled;
 };
 
 static bool sgm_supported(u8 id)
@@ -869,18 +871,21 @@ static int sgm_enable_otg(struct charger_device *chg, bool en)
 	struct sgm4154x *sgm = charger_get_data(chg);
 	int ret;
 
-	/* OEM sgm4154x_enable_otg @0xffffff8008bef8a4: REG01 bit5 + OTG wakelock. */
+	/* OEM sgm4154x_enable_otg @0xffffff8008bef8a4: store otg_enabled
+	 * first, then REG01 bit5, then always touch the OTG wakelock even on
+	 * a failed update (the OEM returns the update result).
+	 */
+	WRITE_ONCE(sgm->otg_enabled, !!en);
 	ret = sgm_update_bits(sgm, SGM_CTRL, BIT(5), en ? BIT(5) : 0);
-	if (!ret) {
-		if (sgm->otg_ws) {
-			if (en)
-				__pm_stay_awake(sgm->otg_ws);
-			else
-				__pm_relax(sgm->otg_ws);
-		}
+	if (sgm->otg_ws) {
+		if (en)
+			__pm_stay_awake(sgm->otg_ws);
+		else
+			__pm_relax(sgm->otg_ws);
+	}
+	if (!ret)
 		dev_info_ratelimited(&sgm->client->dev, "otg %s\n",
 				     en ? "enabled" : "disabled");
-	}
 	return ret;
 }
 
@@ -1031,6 +1036,12 @@ static int sgm_dump_registers(struct charger_device *chg)
 		} else {
 			vals[i] = val;
 		}
+		/* OEM @0xffffff8008befa38..fa68: after REG08, if its value is
+		 * >= 0xE0 while our OTG flag is clear, clear REG01 bit5
+		 * (defensive against a stale OTG enable bit). Return ignored.
+		 */
+		if (i == 8 && vals[i] >= 0xe0 && !READ_ONCE(sgm->otg_enabled))
+			sgm_update_bits(sgm, SGM_CTRL, BIT(5), 0);
 	}
 	dev_info(&sgm->client->dev, "regs %*ph\n", 16, vals);
 	return failed;
