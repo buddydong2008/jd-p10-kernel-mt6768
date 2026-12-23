@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/power_supply.h>
 #include <linux/pm_wakeup.h>
 
@@ -54,6 +55,8 @@ struct sgm_irq_row {
 	u64 ns;
 	unsigned int irq;
 	int history, live, detection;
+	int gpio_in, gpio_out;
+	int status, vbus;
 };
 
 struct sgm4154x {
@@ -65,6 +68,7 @@ struct sgm4154x {
 	struct mutex io_lock;
 	unsigned int irq_count, latch_errors;
 	int history, live, detection;
+	int irq_gpio;
 	struct sgm_event events[SGM_EVENTS];
 	u64 recorded;
 	int previous[3];
@@ -233,6 +237,10 @@ static int sgm_read(struct sgm4154x *sgm, u8 reg)
 static bool sgm_capture(struct sgm4154x *sgm, bool irq)
 {
 	bool captured = false;
+	int gpio_in = -1, gpio_out = -1, status = -1, vbus = -1;
+
+	if (irq && sgm->irq_gpio >= 0)
+		gpio_in = gpio_get_value(sgm->irq_gpio);
 
 	mutex_lock(&sgm->io_lock);
 	if (READ_ONCE(sgm->dpdm_active)) {
@@ -247,6 +255,10 @@ static bool sgm_capture(struct sgm4154x *sgm, bool irq)
 			row->history = -EINPROGRESS;
 			row->live = -EINPROGRESS;
 			row->detection = -EINPROGRESS;
+			row->gpio_in = gpio_in;
+			row->gpio_out = -1;
+			row->status = -1;
+			row->vbus = -1;
 		}
 		goto out;
 	}
@@ -261,11 +273,20 @@ static bool sgm_capture(struct sgm4154x *sgm, bool irq)
 		struct sgm_irq_row *row =
 			&sgm->rows[sgm->handled++ % SGM_IRQ_ROWS];
 
+		/* K300: sample INT line and live status without clearing latches. */
+		status = i2c_smbus_read_byte_data(sgm->client, SGM_STATUS);
+		vbus = i2c_smbus_read_byte_data(sgm->client, SGM_VBUS);
+		if (sgm->irq_gpio >= 0)
+			gpio_out = gpio_get_value(sgm->irq_gpio);
 		row->ns = ktime_get_boottime_ns();
 		row->irq = sgm->irq_count;
 		row->history = sgm->history;
 		row->live = sgm->live;
 		row->detection = sgm->detection;
+		row->gpio_in = gpio_in;
+		row->gpio_out = gpio_out;
+		row->status = status;
+		row->vbus = vbus;
 	}
 	if (sgm->history < 0 || sgm->live < 0 || sgm->detection < 0)
 		sgm->latch_errors++;
@@ -1386,8 +1407,8 @@ static ssize_t p0_irqs_show(struct device *dev,
 	unsigned int i, kept;
 	ssize_t n;
 
-	/* Longest row is 68 bytes, header is at most 24. */
-	BUILD_BUG_ON(24 + SGM_IRQ_ROWS * 68 > PAGE_SIZE);
+	/* Longest row is at most 78 bytes, header is at most 24. */
+	BUILD_BUG_ON(24 + SGM_IRQ_ROWS * 78 > PAGE_SIZE);
 	mutex_lock(&sgm->io_lock);
 	total = sgm->handled;
 	kept = min_t(u64, total, SGM_IRQ_ROWS);
@@ -1395,9 +1416,12 @@ static ssize_t p0_irqs_show(struct device *dev,
 	n = scnprintf(buf, PAGE_SIZE, "%llu %u\n", total, kept);
 	for (i = 0; i < kept; i++) {
 		e = &sgm->rows[(first + i) % SGM_IRQ_ROWS];
-		n += scnprintf(buf + n, PAGE_SIZE - n, "%llu %u %d %d %d\n",
+		n += scnprintf(buf + n, PAGE_SIZE - n,
+			       "%llu %u %d %d %d %d%d %02x%02x\n",
 			       e->ns, e->irq, e->history, e->live,
-			       e->detection);
+			       e->detection, e->gpio_in, e->gpio_out,
+			       e->status < 0 ? 0xffU : (unsigned int)(e->status & 0xff),
+			       e->vbus < 0 ? 0xffU : (unsigned int)(e->vbus & 0xff));
 	}
 	mutex_unlock(&sgm->io_lock);
 	return n;
@@ -1573,6 +1597,7 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	gpio = of_get_named_gpio(dev->of_node, "sgm,irq-gpio", 0);
 	if (gpio < 0)
 		return gpio;
+	sgm->irq_gpio = gpio;
 	ret = devm_gpio_request_one(dev, gpio, GPIOF_IN, "sgm4154x-int");
 	if (ret)
 		return ret;
