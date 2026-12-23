@@ -1069,6 +1069,7 @@ static const struct charger_ops sgm_ops = {
 	.is_chip_enabled = sgm_is_chip_enabled,
 	.is_safety_timer_enabled = sgm_timer,
 	.get_charging_current = sgm_current,
+	.get_vbus_adc = sgm_get_constant_voltage,
 	.get_ibus_adc = sgm_ibus,
 	.get_input_current = sgm_input,
 	.is_charging_done = sgm_done,
