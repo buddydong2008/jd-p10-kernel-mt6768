@@ -717,7 +717,11 @@ static inline int husb311h_init_cc_params(
 	int rv = 0;
 
 #ifdef CONFIG_USB_POWER_DELIVERY
-#ifdef CONFIG_USB_PD_SNK_DFT_NO_GOOD_CRC
+	/*
+	 * K308: OEM get_cc (0xffffff8008a05254..0x8a052d8) programs
+	 * RXDZEN/RXDZSEL on every CC evaluation, independent of
+	 * CONFIG_USB_PD_SNK_DFT_NO_GOOD_CRC.
+	 */
 	uint8_t en, sel;
 
 	if (cc_res == TYPEC_CC_VOLT_SNK_DFT) {	/* 0.55 */
@@ -731,7 +735,6 @@ static inline int husb311h_init_cc_params(
 	rv = husb311_i2c_write8(tcpc, HUSB311H_REG_BMCIO_RXDZEN, en);
 	if (rv == 0)
 		rv = husb311_i2c_write8(tcpc, HUSB311H_REG_BMCIO_RXDZSEL, sel);
-#endif	/* CONFIG_USB_PD_SNK_DFT_NO_GOOD_CRC */
 #endif	/* CONFIG_USB_POWER_DELIVERY */
 
 	return rv;
@@ -1134,13 +1137,32 @@ int husb311h_set_intrst(struct tcpc_device *tcpc, bool en)
 
 static int husb311_tcpc_deinit(struct tcpc_device *tcpc)
 {
-#ifdef CONFIG_RT_REGMAP
 	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
-#endif /* CONFIG_RT_REGMAP */
+	int ret;
 
 	/* Never request DRP or source power on shutdown. */
 	husb311_set_cc(tcpc, TYPEC_CC_OPEN);
-	husb311_i2c_write8(tcpc, HUSB311H_REG_INTRST_CTRL, 0x80);
+	/* K308: align with OEM deinit 0xffffff8008a05884..0x8a05a9c. */
+	ret = husb311_i2c_write8(tcpc, TCPC_V10_REG_ROLE_CTRL, 0x0f);
+	if (ret < 0)
+		dev_err(chip->dev, "K308: deinit ROLE_CTRL write failed: %d\n",
+			ret);
+	if (chip->chip_id) {
+		ret = husb311_i2c_write8(tcpc, HUSB311H_REG_I2CRST_CTRL, 0x84);
+		if (ret < 0)
+			dev_err(chip->dev,
+				"K308: deinit I2CRST write failed: %d\n", ret);
+	} else {
+		tcpci_alert_status_clear(tcpc, 0xffffff);
+		husb311_i2c_write16(tcpc, TCPC_V10_REG_TCPC_CTRL, 0);
+		husb311_i2c_write8(tcpc, TCPC_V10_REG_FAULT_CTRL, 0);
+		husb311_i2c_write8(tcpc, HUSB311H_REG_RT_MASK, 0);
+		husb311_i2c_write8(tcpc, HUSB311H_REG_BMC_CTRL, 0);
+	}
+	ret = husb311_i2c_write8(tcpc, HUSB311H_REG_INTRST_CTRL, 0x80);
+	if (ret < 0)
+		dev_err(chip->dev, "K308: deinit INTRST write failed: %d\n",
+			ret);
 #ifdef CONFIG_RT_REGMAP
 	rt_regmap_cache_reload(chip->m_dev);
 #endif /* CONFIG_RT_REGMAP */
@@ -1192,12 +1214,22 @@ static int husb311_get_message(struct tcpc_device *tcpc, uint32_t *payload,
 	if (rv < 0)
 		return rv;
 	cnt = buf[0];
+	type = buf[1];
+	*msg_head = buf[2] | ((u16)buf[3] << 8);
+	/*
+	 * K308: OEM 0xffffff8008a05f24 re-initializes the TCPC and returns
+	 * -1 when RX_BYTE_CNT reads back an empty message header.
+	 */
+	if (*msg_head == 0) {
+		tcpci_init(tcpc, true);
+		pr_info("K308: empty RX message header, tcpc re-init\n");
+		tcpci_alert_status_clear(tcpc, alert_rx);
+		return -1;
+	}
 	if (cnt < 3 || cnt > 31) {
 		tcpci_alert_status_clear(tcpc, alert_rx);
 		return -EPROTO;
 	}
-	type = buf[1];
-	*msg_head = buf[2] | ((u16)buf[3] << 8);
 
 	/* TCPC 1.0 ==> no need to subtract the size of msg_head */
 	if (rv >= 0 && cnt > 3) {
