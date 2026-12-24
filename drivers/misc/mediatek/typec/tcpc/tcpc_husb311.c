@@ -735,6 +735,13 @@ static inline int husb311h_init_cc_params(
 	rv = husb311_i2c_write8(tcpc, HUSB311H_REG_BMCIO_RXDZEN, en);
 	if (rv == 0)
 		rv = husb311_i2c_write8(tcpc, HUSB311H_REG_BMCIO_RXDZSEL, sel);
+	{
+		int rb_af = husb311_i2c_read8(tcpc, HUSB311H_REG_BMCIO_RXDZEN);
+		int rb_93 = husb311_i2c_read8(tcpc, HUSB311H_REG_BMCIO_RXDZSEL);
+
+		pr_info_ratelimited("K309: cc_res=%u en=%u sel=0x%02x rv=%d rb_af=0x%02x rb_93=0x%02x\n",
+				    cc_res, en, sel, rv, rb_af & 0xff, rb_93 & 0xff);
+	}
 #endif	/* CONFIG_USB_POWER_DELIVERY */
 
 	return rv;
