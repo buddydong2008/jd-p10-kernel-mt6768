@@ -1219,8 +1219,13 @@ static int husb311_get_message(struct tcpc_device *tcpc, uint32_t *payload,
 
 	rv = husb311_block_read(chip->client,
 			TCPC_V10_REG_RX_BYTE_CNT, 4, buf);
-	if (rv < 0)
+	if (rv < 0) {
+		/* K313: OEM 08a05e74-08a05e84 logs the error and still clears
+		 * the RX alerts before returning rv; do not leave RX_STATUS set. */
+		pr_err("K313: get_message header read failed: %d\n", rv);
+		tcpci_alert_status_clear(tcpc, alert_rx);
 		return rv;
+	}
 	cnt = buf[0];
 	type = buf[1];
 	*msg_head = buf[2] | ((u16)buf[3] << 8);
@@ -1234,7 +1239,10 @@ static int husb311_get_message(struct tcpc_device *tcpc, uint32_t *payload,
 		tcpci_alert_status_clear(tcpc, alert_rx);
 		return -1;
 	}
-	if (cnt < 3 || cnt > 31) {
+	/* K313: OEM 08a05e9c-08a05ee0 only reads payload when cnt >= 4;
+	 * it does not reject cnt < 3 (returns success with header only).
+	 * Keep the > 31 guard so a corrupt count cannot overflow payload. */
+	if (cnt > 31) {
 		tcpci_alert_status_clear(tcpc, alert_rx);
 		return -EPROTO;
 	}
