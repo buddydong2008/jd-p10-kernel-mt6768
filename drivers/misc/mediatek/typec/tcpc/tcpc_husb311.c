@@ -1474,8 +1474,9 @@ static int husb311_tcpcdev_init(struct husb311_chip *chip, struct device *dev)
 #ifdef CONFIG_USB_PD_DISABLE_PE
 	chip->tcpc->disable_pe = true;
 #endif
+	/* K310: match stock 08a04604 flags 0x808 (+0x91 for chip_id 0), no ALERT_V10 */
 	chip->tcpc->tcpc_flags = TCPC_FLAGS_LPM_WAKEUP_WATCHDOG |
-		TCPC_FLAGS_VCONN_SAFE5V_ONLY | TCPC_FLAGS_ALERT_V10;
+		TCPC_FLAGS_VCONN_SAFE5V_ONLY;
 	if (!chip->chip_id)
 		chip->tcpc->tcpc_flags |= TCPC_FLAGS_CHECK_RA_DETACHE |
 			TCPC_FLAGS_RETRY_CRC_DISCARD | TCPC_FLAGS_PD_REV30;
