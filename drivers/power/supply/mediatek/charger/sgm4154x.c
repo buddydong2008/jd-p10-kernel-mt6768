@@ -640,18 +640,13 @@ static int sgm_dpdm_detect(struct sgm4154x *sgm)
 		}
 		goto out;
 	}
-	switch (reg08 & 0xe0) {
-	case 0x20:
-	case 0x40:
-	case 0xa0:
-		type = sgm_source(reg08);
-		break;
-	default:
-		/* K229: do not map an unconfirmed/invalid status to DCP. */
-		reason = "invalid_type";
-		ret = -EPROTO;
-		goto out;
-	}
+	/* K318: OEM sgm4154x_enable_chg_type_det jump table at
+	 * 0xffffff8009119860 maps REG08[7:5] 0x20->SDP, 0x40->CDP,
+	 * 0xa0->NONSTANDARD, and 0x00/0x60/0x80/0xc0/0xe0->STANDARD_CHARGER.
+	 * K229 rejected the default bucket, leaving REG08=0xdc (0xc0 class)
+	 * UNKNOWN on JD_P10. Keep K229 timeout/VBUS/Hi-Z fail-closed guards.
+	 */
+	type = sgm_source(reg08);
 out:
 	if (ret < 0) {
 		type = -1;
