@@ -1099,6 +1099,7 @@ static int husb311_is_low_power_mode(struct tcpc_device *tcpc)
 static int husb311_set_low_power_mode(
 		struct tcpc_device *tcpc, bool en, int pull)
 {
+	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
 	int ret = 0;
 	uint8_t data;
 
@@ -1112,14 +1113,20 @@ static int husb311_set_low_power_mode(
 		return ret;
 #endif /* CONFIG_TCPC_VSAFE0V_DETECT_IC */
 	if (en) {
-		data = HUSB311H_REG_BMCIO_LPEN;
+		if (chip->chip_id) {
+			/* K314: OEM 0xffffff8008a05bf8: chip_id!=0 -> REG0x90=0x07 */
+			data = HUSB311H_REG_BMCIO_BG_EN |
+				HUSB311H_REG_VBUS_DET_EN | HUSB311H_REG_BMCIO_OSC_EN;
+		} else {
+			data = HUSB311H_REG_BMCIO_LPEN;
 
-		if (pull & TYPEC_CC_RP)
-			data |= HUSB311H_REG_BMCIO_LPRPRD;
+			if (pull & TYPEC_CC_RP)
+				data |= HUSB311H_REG_BMCIO_LPRPRD;
 
 #ifdef CONFIG_TYPEC_CAP_NORP_SRC
-		data |= HUSB311H_REG_BMCIO_BG_EN | HUSB311H_REG_VBUS_DET_EN;
+			data |= HUSB311H_REG_BMCIO_BG_EN | HUSB311H_REG_VBUS_DET_EN;
 #endif
+		}
 	} else {
 		data = HUSB311H_REG_BMCIO_BG_EN |
 			HUSB311H_REG_VBUS_DET_EN | HUSB311H_REG_BMCIO_OSC_EN;
