@@ -1095,20 +1095,28 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 {
 	int ret;
 
-	/* Match the OEM probe: no watchdog, 180 mA precharge/termination,
-	 * 200 mV recharge threshold, OVP 11 (6.55 V).
+	/* K317: follow the OEM probe write sequence. The two dynamic OEM
+	 * values are fixed here to the OEM probe defaults (ICHG 2.04 A,
+	 * VREG 4208 mV); the charger framework later programs the active
+	 * policy. IIN stays at K134 safe 500 mA instead of OEM dynamic.
 	 */
 	mutex_lock(&sgm->dpdm_lock);
 	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
 	if (!ret)
-		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xff, 0xdd);
+		ret = sgm_update_bits(sgm, SGM_ICHG, 0x3f, 0x34);
 	if (!ret)
-		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
+		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0xf0, 0xd0);
 	if (!ret)
-		/* JD_K134: test IIN 0x04 (500mA) instead of stock 0x17 */
+		ret = sgm_update_bits(sgm, SGM_VREG, 0xf8, 0x58);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0x0f, 0x0d);
+	if (!ret)
+		/* JD_K134: safe 500 mA instead of OEM dynamic 2.4 A */
 		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x04);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
+	if (!ret)
+		ret = sgm_update_bits(sgm, SGM_VREG, 0x01, 0x01);
 	if (!ret)
 		/* K301: mask only the IINDPM DPM event pulse in REG0A bit0;
 		 * hardware input-current regulation (IINDPM) is unchanged. */
@@ -1121,7 +1129,7 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
 	else {
 		dev_info(&sgm->client->dev,
-			 "active charge control: watchdog off, pre/term=180 mA, VRECHG=200 mV, OVP=11\n");
+			 "K317: OEM probe init sequence applied (ICHG 2.04A/VREG 4208mV defaults, IIN 500mA safe)\n");
 		dev_info(&sgm->client->dev,
 			 "K301: IINDPM DPM nINT pulse masked (REG0A bit0=1)\n");
 	}
