@@ -1080,10 +1080,18 @@ static int husb311_set_vconn(struct tcpc_device *tcpc, int enable)
 #ifdef CONFIG_TCPC_LOW_POWER_MODE
 static int husb311_is_low_power_mode(struct tcpc_device *tcpc)
 {
+	struct husb311_chip *chip = tcpc_get_dev_data(tcpc);
 	int rv = husb311_i2c_read8(tcpc, HUSB311H_REG_BMC_CTRL);
 
 	if (rv < 0)
 		return rv;
+
+	/* K311: align with OEM 0xffffff8008a05a9c..0x8a05b6c.
+	 * chip_id 0 (our HUSB311H sample) reports low power as
+	 * "OSC_EN cleared"; other revisions report LPEN (bit3).
+	 */
+	if (!chip->chip_id)
+		return (rv & HUSB311H_REG_BMCIO_OSC_EN) == 0;
 
 	return (rv & HUSB311H_REG_BMCIO_LPEN) != 0;
 }
