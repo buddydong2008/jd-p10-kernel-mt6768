@@ -533,9 +533,12 @@ static void sgm_hvdcp_work(struct work_struct *work)
 	struct sgm4154x *sgm = container_of(to_delayed_work(work),
 					    struct sgm4154x, hvdcp_work);
 	int st, writes = 0, skips = 0, fails = 0;
+	int o0, o1, o2, a0, a1, a2;
 
 	dev_info(&sgm->client->dev, "K331: HVDCP work: set vbus target 9V\n");
+	o0 = sgm_read(sgm, SGM_CHG_DET);
 	st = sgm_update_bits_status(sgm, SGM_CHG_DET, 0x1e, 0x04);
+	a0 = sgm_read(sgm, SGM_CHG_DET);
 	if (st == 0)
 		writes++;
 	else if (st == 1)
@@ -545,7 +548,9 @@ static void sgm_hvdcp_work(struct work_struct *work)
 		dev_warn(&sgm->client->dev,
 			 "K334: HVDCP REG0D failed: %d\n", st);
 	}
+	o1 = sgm_read(sgm, SGM_VINDPM_OS);
 	st = sgm_update_bits_status(sgm, SGM_VINDPM_OS, 0x03, 0x02);
+	a1 = sgm_read(sgm, SGM_VINDPM_OS);
 	if (st == 0)
 		writes++;
 	else if (st == 1)
@@ -555,7 +560,9 @@ static void sgm_hvdcp_work(struct work_struct *work)
 		dev_warn(&sgm->client->dev,
 			 "K334: HVDCP REG0F failed: %d\n", st);
 	}
+	o2 = sgm_read(sgm, SGM_VINDPM);
 	st = sgm_update_bits_status(sgm, SGM_VINDPM, 0x0f, 0x05);
+	a2 = sgm_read(sgm, SGM_VINDPM);
 	if (st == 0)
 		writes++;
 	else if (st == 1)
@@ -568,6 +575,9 @@ static void sgm_hvdcp_work(struct work_struct *work)
 	atomic_add(writes, &sgm->hvdcp_writes);
 	atomic_add(skips, &sgm->hvdcp_skips);
 	atomic_add(fails, &sgm->hvdcp_fails);
+	dev_info(&sgm->client->dev,
+		 "K335: HVDCP regs r0d=%d->%d r0f=%d->%d r06=%d->%d\n",
+		 o0, a0, o1, a1, o2, a2);
 	dev_info(&sgm->client->dev,
 		 "K334: HVDCP work writes=%d skips=%d fails=%d total_w=%d total_s=%d total_f=%d queue_ok=%d queue_fail=%d\n",
 		 writes, skips, fails,
