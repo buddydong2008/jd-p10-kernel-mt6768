@@ -101,6 +101,8 @@ struct sgm4154x {
 	atomic_t hvdcp_fails;
 	atomic_t hvdcp_queue_ok;
 	atomic_t hvdcp_queue_fail;
+	/* K340: work executions skipped because the attached source is SDP. */
+	atomic_t hvdcp_type_skips;
 };
 
 static bool sgm_supported(u8 id)
@@ -521,12 +523,15 @@ out:
 }
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-/* K331/K334: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
+/* K331/K334/K340: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
  * The OEM IRQ thread queues this delayed work on every IRQ with 10000 ticks
  * (40 s at HZ=250). The work writes REG0D[4:1]=4, REG0F[1:0]=2 and
  * REG06[3:0]=5. These are HVDCP/QC VBUS-target/VINDPM-offset writes, not
- * DPDM classification. SDP does not negotiate QC, but the register writes are
- * still issued; this is not a no-op and carries no SDP electrical-safety claim.
+ * DPDM classification. K340 stock-kernel TWRP evidence: on an SDP source the
+ * OEM kernel never executes this work (0 "Set vbus target" lines over 877 s),
+ * while K335 queued it every 40 s on SDP and K339 measured an 11-13 s charging
+ * interruption. Skip it for STANDARD_HOST (SDP); HVDCP/QC-type sources still
+ * run it.
  */
 static void sgm_hvdcp_work(struct work_struct *work)
 {
@@ -534,6 +539,15 @@ static void sgm_hvdcp_work(struct work_struct *work)
 					    struct sgm4154x, hvdcp_work);
 	int st, writes = 0, skips = 0, fails = 0;
 	int o0, o1, o2, a0, a1, a2;
+	int ext;
+
+	ext = READ_ONCE(sgm->ext_type);
+	if (ext == STANDARD_HOST) {
+		atomic_inc(&sgm->hvdcp_type_skips);
+		dev_info(&sgm->client->dev,
+			 "K340: HVDCP work skipped for SDP (ext_type=%d)\n", ext);
+		return;
+	}
 
 	dev_info(&sgm->client->dev, "K331: HVDCP work: set vbus target 9V\n");
 	o0 = sgm_read(sgm, SGM_CHG_DET);
