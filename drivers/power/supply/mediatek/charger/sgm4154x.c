@@ -11,6 +11,7 @@
 #include <linux/gpio.h>
 #include <linux/power_supply.h>
 #include <linux/pm_wakeup.h>
+#include <linux/workqueue.h>
 
 #include <mt-plat/v1/charger_class.h>
 #include <mt-plat/v1/charger_type.h>
@@ -91,6 +92,8 @@ struct sgm4154x {
 	struct wakeup_source *otg_ws;
 	/* K295: last successful REG01 bit5 state (guarded by otg_lock), not a request. */
 	bool otg_enabled;
+	/* K331: OEM 40 s HVDCP/QC post-IRQ work. */
+	struct delayed_work hvdcp_work;
 };
 
 static bool sgm_supported(u8 id)
@@ -480,6 +483,42 @@ out:
 	mutex_unlock(&sgm->io_lock);
 	return ret;
 }
+
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+/* K331: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
+ * The OEM IRQ thread queues this delayed work on every IRQ with 10000 ticks
+ * (40 s at HZ=250). The work writes REG0D[4:1]=4, REG0F[1:0]=2 and
+ * REG06[3:0]=5. These are HVDCP/QC VBUS-target/VINDPM-offset writes, not
+ * DPDM classification. Kept byte-for-byte equivalent to OEM; no-op on SDP.
+ */
+static void sgm_hvdcp_work(struct work_struct *work)
+{
+	struct sgm4154x *sgm = container_of(to_delayed_work(work),
+					    struct sgm4154x, hvdcp_work);
+	int ret;
+
+	dev_info(&sgm->client->dev, "K331: HVDCP work: set vbus target 9V\n");
+	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0x04);
+	if (ret)
+		dev_warn(&sgm->client->dev,
+			 "K331: HVDCP REG0D write failed: %d\n", ret);
+	ret = sgm_update_bits(sgm, SGM_VINDPM_OS, 0x03, 0x02);
+	if (ret)
+		dev_warn(&sgm->client->dev,
+			 "K331: HVDCP REG0F write failed: %d\n", ret);
+	ret = sgm_update_bits(sgm, SGM_VINDPM, 0x0f, 0x05);
+	if (ret)
+		dev_warn(&sgm->client->dev,
+			 "K331: HVDCP REG06 write failed: %d\n", ret);
+}
+
+static void sgm_cancel_hvdcp_work(void *data)
+{
+	struct sgm4154x *sgm = data;
+
+	cancel_delayed_work_sync(&sgm->hvdcp_work);
+}
+#endif
 
 #define SGM_VERIFY_RETRIES	3
 #define SGM_VERIFY_RETRY_MS	5
@@ -1530,6 +1569,10 @@ static irqreturn_t sgm_irq(int irq, void *data)
 #else
 	if (sgm_capture(sgm, true))
 		power_supply_changed(sgm->psy);
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	queue_delayed_work(system_wq, &sgm->hvdcp_work,
+			   msecs_to_jiffies(40000));
+#endif
 	return IRQ_HANDLED;
 #endif
 }
@@ -1596,6 +1639,9 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	mutex_init(&sgm->io_lock);
 	mutex_init(&sgm->dpdm_lock);
 	mutex_init(&sgm->otg_lock);
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	INIT_DELAYED_WORK(&sgm->hvdcp_work, sgm_hvdcp_work);
+#endif
 	sgm->otg_ws = wakeup_source_register(NULL, "sgm415xx_otg_wakelock");
 	if (!sgm->otg_ws)
 		return -ENOMEM;
@@ -1639,6 +1685,11 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 					"sgm4154x", sgm);
 	if (ret)
 		return ret;
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	ret = devm_add_action_or_reset(dev, sgm_cancel_hvdcp_work, sgm);
+	if (ret)
+		return ret;
+#endif
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
 	ret = sgm_charge_init(sgm);
