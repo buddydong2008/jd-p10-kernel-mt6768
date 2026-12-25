@@ -1680,16 +1680,22 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	sgm->psy = devm_power_supply_register(dev, &sgm_desc, &cfg);
 	if (IS_ERR(sgm->psy))
 		return PTR_ERR(sgm->psy);
+#ifdef CONFIG_JD_P10_CHG_ACTIVE
+	/* K332: register the work cancel action BEFORE request_irq. Devres
+	 * actions run LIFO, so teardown frees the IRQ first and cancels the
+	 * delayed work afterwards. The previous order cancelled the work
+	 * while the IRQ was still live; a late IRQ could re-queue the work
+	 * and run it after cancellation/teardown.
+	 */
+	ret = devm_add_action_or_reset(dev, sgm_cancel_hvdcp_work, sgm);
+	if (ret)
+		return ret;
+#endif
 	ret = devm_request_threaded_irq(dev, irq, NULL, sgm_irq,
 					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 					"sgm4154x", sgm);
 	if (ret)
 		return ret;
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
-	ret = devm_add_action_or_reset(dev, sgm_cancel_hvdcp_work, sgm);
-	if (ret)
-		return ret;
-#endif
 
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
 	ret = sgm_charge_init(sgm);
