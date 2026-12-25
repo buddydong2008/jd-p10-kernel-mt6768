@@ -404,6 +404,10 @@ static int sgm_ibus(struct charger_device *chg, u32 *ua)
  */
 static int sgm_event(struct charger_device *chg, u32 event, u32 args)
 {
+	/* OEM do_event @0xffffff8008bef658 returns -EINVAL for NULL chg. */
+	if (!chg)
+		return -EINVAL;
+
 	switch (event) {
 	case 0:
 		charger_dev_notify(chg, 2);
