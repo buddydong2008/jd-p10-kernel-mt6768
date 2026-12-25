@@ -12,6 +12,7 @@
 #include <linux/power_supply.h>
 #include <linux/pm_wakeup.h>
 #include <linux/workqueue.h>
+#include <linux/atomic.h>
 
 #include <mt-plat/v1/charger_class.h>
 #include <mt-plat/v1/charger_type.h>
@@ -94,6 +95,12 @@ struct sgm4154x {
 	bool otg_enabled;
 	/* K331: OEM 40 s HVDCP/QC post-IRQ work. */
 	struct delayed_work hvdcp_work;
+	/* K334: distinguish actual I2C writes, new==old skips, failures and queueing. */
+	atomic_t hvdcp_writes;
+	atomic_t hvdcp_skips;
+	atomic_t hvdcp_fails;
+	atomic_t hvdcp_queue_ok;
+	atomic_t hvdcp_queue_fail;
 };
 
 static bool sgm_supported(u8 id)
@@ -484,32 +491,91 @@ out:
 	return ret;
 }
 
+/* K334: same RMW as sgm_update_bits, but returns 1 when new == old (no I2C
+ * write), 0 when an I2C write succeeded, or a negative errno on failure. */
+static int sgm_update_bits_status(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
+{
+	int old, new, ret;
+
+	mutex_lock(&sgm->io_lock);
+	old = i2c_smbus_read_byte_data(sgm->client, reg);
+	if (old < 0) {
+		ret = old;
+		dev_err_ratelimited(&sgm->client->dev,
+				    "K334: read %02x failed: %d\n", reg, ret);
+		goto out;
+	}
+	new = (old & ~mask) | (val & mask);
+	if (new == old) {
+		ret = 1;
+		goto out;
+	}
+	ret = i2c_smbus_write_byte_data(sgm->client, reg, new);
+	if (ret < 0)
+		dev_err_ratelimited(&sgm->client->dev,
+				    "K334: write %02x=%02x failed: %d\n",
+				    reg, new, ret);
+out:
+	mutex_unlock(&sgm->io_lock);
+	return ret;
+}
+
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-/* K331: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
+/* K331/K334: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
  * The OEM IRQ thread queues this delayed work on every IRQ with 10000 ticks
  * (40 s at HZ=250). The work writes REG0D[4:1]=4, REG0F[1:0]=2 and
  * REG06[3:0]=5. These are HVDCP/QC VBUS-target/VINDPM-offset writes, not
- * DPDM classification. Kept byte-for-byte equivalent to OEM; no-op on SDP.
+ * DPDM classification. SDP does not negotiate QC, but the register writes are
+ * still issued; this is not a no-op and carries no SDP electrical-safety claim.
  */
 static void sgm_hvdcp_work(struct work_struct *work)
 {
 	struct sgm4154x *sgm = container_of(to_delayed_work(work),
 					    struct sgm4154x, hvdcp_work);
-	int ret;
+	int st, writes = 0, skips = 0, fails = 0;
 
 	dev_info(&sgm->client->dev, "K331: HVDCP work: set vbus target 9V\n");
-	ret = sgm_update_bits(sgm, SGM_CHG_DET, 0x1e, 0x04);
-	if (ret)
+	st = sgm_update_bits_status(sgm, SGM_CHG_DET, 0x1e, 0x04);
+	if (st == 0)
+		writes++;
+	else if (st == 1)
+		skips++;
+	else {
+		fails++;
 		dev_warn(&sgm->client->dev,
-			 "K331: HVDCP REG0D write failed: %d\n", ret);
-	ret = sgm_update_bits(sgm, SGM_VINDPM_OS, 0x03, 0x02);
-	if (ret)
+			 "K334: HVDCP REG0D failed: %d\n", st);
+	}
+	st = sgm_update_bits_status(sgm, SGM_VINDPM_OS, 0x03, 0x02);
+	if (st == 0)
+		writes++;
+	else if (st == 1)
+		skips++;
+	else {
+		fails++;
 		dev_warn(&sgm->client->dev,
-			 "K331: HVDCP REG0F write failed: %d\n", ret);
-	ret = sgm_update_bits(sgm, SGM_VINDPM, 0x0f, 0x05);
-	if (ret)
+			 "K334: HVDCP REG0F failed: %d\n", st);
+	}
+	st = sgm_update_bits_status(sgm, SGM_VINDPM, 0x0f, 0x05);
+	if (st == 0)
+		writes++;
+	else if (st == 1)
+		skips++;
+	else {
+		fails++;
 		dev_warn(&sgm->client->dev,
-			 "K331: HVDCP REG06 write failed: %d\n", ret);
+			 "K334: HVDCP REG06 failed: %d\n", st);
+	}
+	atomic_add(writes, &sgm->hvdcp_writes);
+	atomic_add(skips, &sgm->hvdcp_skips);
+	atomic_add(fails, &sgm->hvdcp_fails);
+	dev_info(&sgm->client->dev,
+		 "K334: HVDCP work writes=%d skips=%d fails=%d total_w=%d total_s=%d total_f=%d queue_ok=%d queue_fail=%d\n",
+		 writes, skips, fails,
+		 atomic_read(&sgm->hvdcp_writes),
+		 atomic_read(&sgm->hvdcp_skips),
+		 atomic_read(&sgm->hvdcp_fails),
+		 atomic_read(&sgm->hvdcp_queue_ok),
+		 atomic_read(&sgm->hvdcp_queue_fail));
 }
 
 static void sgm_cancel_hvdcp_work(void *data)
@@ -1570,8 +1636,11 @@ static irqreturn_t sgm_irq(int irq, void *data)
 	if (sgm_capture(sgm, true))
 		power_supply_changed(sgm->psy);
 #ifdef CONFIG_JD_P10_CHG_ACTIVE
-	queue_delayed_work(system_wq, &sgm->hvdcp_work,
-			   msecs_to_jiffies(40000));
+	if (queue_delayed_work(system_wq, &sgm->hvdcp_work,
+			       msecs_to_jiffies(40000)))
+		atomic_inc(&sgm->hvdcp_queue_ok);
+	else
+		atomic_inc(&sgm->hvdcp_queue_fail);
 #endif
 	return IRQ_HANDLED;
 #endif
