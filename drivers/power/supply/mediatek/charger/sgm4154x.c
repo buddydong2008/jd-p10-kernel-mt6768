@@ -1094,10 +1094,10 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 {
 	int ret;
 
-	/* K317: follow the OEM probe write sequence. The two dynamic OEM
-	 * values are fixed here to the OEM probe defaults (ICHG 2.04 A,
-	 * VREG 4208 mV); the charger framework later programs the active
-	 * policy. IIN stays at K134 safe 500 mA instead of OEM dynamic.
+	/* K317/K329: follow the OEM probe write sequence. The dynamic OEM
+	 * probe values are fixed here to the OEM probe defaults (ICHG 2.04 A
+	 * request -> code 0x34, VREG 4208 mV, IIN 2.4 A); the charger
+	 * framework later programs the active policy.
 	 */
 	mutex_lock(&sgm->dpdm_lock);
 	ret = sgm_update_bits(sgm, SGM_TIMER, 0x30, 0);
@@ -1110,8 +1110,8 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_PRE_TERM, 0x0f, 0x0d);
 	if (!ret)
-		/* JD_K134: safe 500 mA instead of OEM dynamic 2.4 A */
-		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x04);
+		/* K329: OEM probe [sgm+0xf4] = 0x249f00 (2.4 A) -> REG00 0x17. */
+		ret = sgm_update_bits(sgm, SGM_IIN, 0x1f, 0x17);
 	if (!ret)
 		ret = sgm_update_bits(sgm, SGM_VINDPM, 0xc0, 0xc0);
 	if (!ret)
@@ -1127,8 +1127,13 @@ static int sgm_charge_init(struct sgm4154x *sgm)
 	if (ret)
 		dev_err(&sgm->client->dev, "active charge init failed: %d\n", ret);
 	else {
+		int iin = sgm_read(sgm, SGM_IIN);
+
 		dev_info(&sgm->client->dev,
-			 "K317: OEM probe init sequence applied (ICHG 2.04A/VREG 4208mV defaults, IIN 500mA safe)\n");
+			 "K317: OEM probe init sequence applied (ICHG 2.04A/VREG 4208mV defaults)\n");
+		dev_info(&sgm->client->dev,
+			 "K329: OEM probe IIN 2.4A (REG00=0x%02x)\n",
+			 iin < 0 ? 0xff : iin);
 		dev_info(&sgm->client->dev,
 			 "K301: IINDPM DPM nINT pulse masked (REG0A bit0=1)\n");
 	}
