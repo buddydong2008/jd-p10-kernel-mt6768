@@ -11,8 +11,6 @@
 #include <linux/gpio.h>
 #include <linux/power_supply.h>
 #include <linux/pm_wakeup.h>
-#include <linux/workqueue.h>
-#include <linux/atomic.h>
 
 #include <mt-plat/v1/charger_class.h>
 #include <mt-plat/v1/charger_type.h>
@@ -93,16 +91,6 @@ struct sgm4154x {
 	struct wakeup_source *otg_ws;
 	/* K295: last successful REG01 bit5 state (guarded by otg_lock), not a request. */
 	bool otg_enabled;
-	/* K331: OEM 40 s HVDCP/QC post-IRQ work. */
-	struct delayed_work hvdcp_work;
-	/* K334: distinguish actual I2C writes, new==old skips, failures and queueing. */
-	atomic_t hvdcp_writes;
-	atomic_t hvdcp_skips;
-	atomic_t hvdcp_fails;
-	atomic_t hvdcp_queue_ok;
-	atomic_t hvdcp_queue_fail;
-	/* K340: work executions skipped because the attached source is SDP. */
-	atomic_t hvdcp_type_skips;
 };
 
 static bool sgm_supported(u8 id)
@@ -492,123 +480,6 @@ out:
 	mutex_unlock(&sgm->io_lock);
 	return ret;
 }
-
-/* K334: same RMW as sgm_update_bits, but returns 1 when new == old (no I2C
- * write), 0 when an I2C write succeeded, or a negative errno on failure. */
-static int sgm_update_bits_status(struct sgm4154x *sgm, u8 reg, u8 mask, u8 val)
-{
-	int old, new, ret;
-
-	mutex_lock(&sgm->io_lock);
-	old = i2c_smbus_read_byte_data(sgm->client, reg);
-	if (old < 0) {
-		ret = old;
-		dev_err_ratelimited(&sgm->client->dev,
-				    "K334: read %02x failed: %d\n", reg, ret);
-		goto out;
-	}
-	new = (old & ~mask) | (val & mask);
-	if (new == old) {
-		ret = 1;
-		goto out;
-	}
-	ret = i2c_smbus_write_byte_data(sgm->client, reg, new);
-	if (ret < 0)
-		dev_err_ratelimited(&sgm->client->dev,
-				    "K334: write %02x=%02x failed: %d\n",
-				    reg, new, ret);
-out:
-	mutex_unlock(&sgm->io_lock);
-	return ret;
-}
-
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
-/* K331/K334/K340: OEM sgm4154x_chg_type_hvdcp_work @0xffffff8008bef06c.
- * The OEM IRQ thread queues this delayed work on every IRQ with 10000 ticks
- * (40 s at HZ=250). The work writes REG0D[4:1]=4, REG0F[1:0]=2 and
- * REG06[3:0]=5. These are HVDCP/QC VBUS-target/VINDPM-offset writes, not
- * DPDM classification. K340 stock-kernel TWRP evidence: on an SDP source the
- * OEM kernel never executes this work (0 "Set vbus target" lines over 877 s),
- * while K335 queued it every 40 s on SDP and K339 measured an 11-13 s charging
- * interruption. Skip it for STANDARD_HOST (SDP); HVDCP/QC-type sources still
- * run it.
- */
-static void sgm_hvdcp_work(struct work_struct *work)
-{
-	struct sgm4154x *sgm = container_of(to_delayed_work(work),
-					    struct sgm4154x, hvdcp_work);
-	int st, writes = 0, skips = 0, fails = 0;
-	int o0, o1, o2, a0, a1, a2;
-	int ext;
-
-	ext = READ_ONCE(sgm->ext_type);
-	if (ext == STANDARD_HOST) {
-		atomic_inc(&sgm->hvdcp_type_skips);
-		dev_info(&sgm->client->dev,
-			 "K340: HVDCP work skipped for SDP (ext_type=%d)\n", ext);
-		return;
-	}
-
-	dev_info(&sgm->client->dev, "K331: HVDCP work: set vbus target 9V\n");
-	o0 = sgm_read(sgm, SGM_CHG_DET);
-	st = sgm_update_bits_status(sgm, SGM_CHG_DET, 0x1e, 0x04);
-	a0 = sgm_read(sgm, SGM_CHG_DET);
-	if (st == 0)
-		writes++;
-	else if (st == 1)
-		skips++;
-	else {
-		fails++;
-		dev_warn(&sgm->client->dev,
-			 "K334: HVDCP REG0D failed: %d\n", st);
-	}
-	o1 = sgm_read(sgm, SGM_VINDPM_OS);
-	st = sgm_update_bits_status(sgm, SGM_VINDPM_OS, 0x03, 0x02);
-	a1 = sgm_read(sgm, SGM_VINDPM_OS);
-	if (st == 0)
-		writes++;
-	else if (st == 1)
-		skips++;
-	else {
-		fails++;
-		dev_warn(&sgm->client->dev,
-			 "K334: HVDCP REG0F failed: %d\n", st);
-	}
-	o2 = sgm_read(sgm, SGM_VINDPM);
-	st = sgm_update_bits_status(sgm, SGM_VINDPM, 0x0f, 0x05);
-	a2 = sgm_read(sgm, SGM_VINDPM);
-	if (st == 0)
-		writes++;
-	else if (st == 1)
-		skips++;
-	else {
-		fails++;
-		dev_warn(&sgm->client->dev,
-			 "K334: HVDCP REG06 failed: %d\n", st);
-	}
-	atomic_add(writes, &sgm->hvdcp_writes);
-	atomic_add(skips, &sgm->hvdcp_skips);
-	atomic_add(fails, &sgm->hvdcp_fails);
-	dev_info(&sgm->client->dev,
-		 "K335: HVDCP regs r0d=%d->%d r0f=%d->%d r06=%d->%d\n",
-		 o0, a0, o1, a1, o2, a2);
-	dev_info(&sgm->client->dev,
-		 "K334: HVDCP work writes=%d skips=%d fails=%d total_w=%d total_s=%d total_f=%d queue_ok=%d queue_fail=%d\n",
-		 writes, skips, fails,
-		 atomic_read(&sgm->hvdcp_writes),
-		 atomic_read(&sgm->hvdcp_skips),
-		 atomic_read(&sgm->hvdcp_fails),
-		 atomic_read(&sgm->hvdcp_queue_ok),
-		 atomic_read(&sgm->hvdcp_queue_fail));
-}
-
-static void sgm_cancel_hvdcp_work(void *data)
-{
-	struct sgm4154x *sgm = data;
-
-	cancel_delayed_work_sync(&sgm->hvdcp_work);
-}
-#endif
 
 #define SGM_VERIFY_RETRIES	3
 #define SGM_VERIFY_RETRY_MS	5
@@ -1659,13 +1530,6 @@ static irqreturn_t sgm_irq(int irq, void *data)
 #else
 	if (sgm_capture(sgm, true))
 		power_supply_changed(sgm->psy);
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
-	if (queue_delayed_work(system_wq, &sgm->hvdcp_work,
-			       msecs_to_jiffies(40000)))
-		atomic_inc(&sgm->hvdcp_queue_ok);
-	else
-		atomic_inc(&sgm->hvdcp_queue_fail);
-#endif
 	return IRQ_HANDLED;
 #endif
 }
@@ -1732,9 +1596,6 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	mutex_init(&sgm->io_lock);
 	mutex_init(&sgm->dpdm_lock);
 	mutex_init(&sgm->otg_lock);
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
-	INIT_DELAYED_WORK(&sgm->hvdcp_work, sgm_hvdcp_work);
-#endif
 	sgm->otg_ws = wakeup_source_register(NULL, "sgm415xx_otg_wakelock");
 	if (!sgm->otg_ws)
 		return -ENOMEM;
@@ -1773,17 +1634,6 @@ static int sgm_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	sgm->psy = devm_power_supply_register(dev, &sgm_desc, &cfg);
 	if (IS_ERR(sgm->psy))
 		return PTR_ERR(sgm->psy);
-#ifdef CONFIG_JD_P10_CHG_ACTIVE
-	/* K332: register the work cancel action BEFORE request_irq. Devres
-	 * actions run LIFO, so teardown frees the IRQ first and cancels the
-	 * delayed work afterwards. The previous order cancelled the work
-	 * while the IRQ was still live; a late IRQ could re-queue the work
-	 * and run it after cancellation/teardown.
-	 */
-	ret = devm_add_action_or_reset(dev, sgm_cancel_hvdcp_work, sgm);
-	if (ret)
-		return ret;
-#endif
 	ret = devm_request_threaded_irq(dev, irq, NULL, sgm_irq,
 					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 					"sgm4154x", sgm);
