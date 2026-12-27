@@ -42,8 +42,11 @@ static int stk_sample(int *value, int *status)
 
 static int stk_batch(int flag, int64_t ns, int64_t latency)
 {
-	/* MTK polls in integer ms. Never allow a zero-delay timer. */
-	return ns >= 10000000 && ns <= 10000000000LL && !latency ? 0 : -EINVAL;
+	/*
+	 * The vendor HAL can request 5 ms. After this callback succeeds,
+	 * als_enable_and_batch() floors the polling interval at 10 ms.
+	 */
+	return ns >= 5000000 && ns <= 10000000000LL && !latency ? 0 : -EINVAL;
 }
 
 static int stk_probe(struct i2c_client *c, const struct i2c_device_id *id)
