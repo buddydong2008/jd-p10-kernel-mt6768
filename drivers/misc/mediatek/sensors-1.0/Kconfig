@@ -29,6 +29,17 @@ config JD_P10_MIR3DA
 	  JD P10 only. Probe reads both IDs. Enabling acceleration performs
 	  sensor reset and register writes. MTK polling, no factory calibration.
 
+config JD_P10_MIR3DA_STOCK_FILTER
+	bool "JD P10 experimental stock MIR3DA sample transform"
+	depends on JD_P10_MIR3DA
+	default n
+	help
+	  Compare the vendor accelerometer transform on the JD P10 at
+	  address 0x27. Read revision bytes on the first successful enable.
+	  This changes the reported acceleration and accuracy field. Some
+	  revisions discard Z before estimating gravity, so opposing poses
+	  can look identical. Keep disabled outside controlled comparisons.
+
 config JD_P10_STK_ALS_TEST
 	bool "JD P10 experimental STK3X3X ambient light polling"
 	depends on MACH_MT6768 && I2C=y && OF && MTK_SENSOR_SUPPORT=y && MTK_HWMON

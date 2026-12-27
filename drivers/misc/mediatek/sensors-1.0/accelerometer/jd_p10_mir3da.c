@@ -4,12 +4,29 @@
 #include <linux/of.h>
 #include "inc/accel.h"
 #include "../jd_p10_sensor_io.h"
+#ifdef CONFIG_JD_P10_MIR3DA_STOCK_FILTER
+#include "jd_p10_mira_filter.h"
+#endif
 
 static DEFINE_MUTEX(mira_lock);
 static struct i2c_client *mira;
 static bool requested;
 static bool sleeping;
 static bool ready;
+#ifdef CONFIG_JD_P10_MIR3DA_STOCK_FILTER
+static struct p10_mira_filter mira_filter;
+#endif
+
+static int mira_configure(struct i2c_client *c)
+{
+	int ret = p10_configure(c, true);
+
+#ifdef CONFIG_JD_P10_MIR3DA_STOCK_FILTER
+	if (!ret && mira_filter.mode == P10_MIRA_UNKNOWN)
+		mira_filter.mode = p10_mira_select(c);
+#endif
+	return ret;
+}
 
 static int mira_enable(int on)
 {
@@ -19,10 +36,29 @@ static int mira_enable(int on)
 	if (!mira || !ready)
 		ret = -ENODEV;
 	else if (!sleeping && requested != !!on)
-		ret = on ? p10_configure(mira, true) : p10_power(mira, false);
+		ret = on ? mira_configure(mira) : p10_power(mira, false);
 	if (!ret)
 		requested = !!on;
 	mutex_unlock(&mira_lock);
+	return ret;
+}
+
+static int mira_read(int *x, int *y, int *z, int *status)
+{
+	int ret;
+
+#ifdef CONFIG_JD_P10_MIR3DA_STOCK_FILTER
+	if (mira_filter.mode == P10_MIRA_XYZ ||
+	    mira_filter.mode == P10_MIRA_XY) {
+		ret = p10_mira_filtered(mira, &mira_filter, x, y, z);
+		if (!ret)
+			*status = SENSOR_STATUS_ACCURACY_MEDIUM;
+		return ret;
+	}
+#endif
+	ret = p10_xyz(mira, x, y, z);
+	if (!ret)
+		*status = SENSOR_STATUS_ACCURACY_LOW;
 	return ret;
 }
 
@@ -32,9 +68,7 @@ static int mira_sample(int *x, int *y, int *z, int *status)
 
 	mutex_lock(&mira_lock);
 	if (mira && ready && requested && !sleeping)
-		ret = p10_xyz(mira, x, y, z);
-	if (!ret)
-		*status = SENSOR_STATUS_ACCURACY_LOW;
+		ret = mira_read(x, y, z, status);
 	mutex_unlock(&mira_lock);
 	return ret;
 }
@@ -70,6 +104,9 @@ static int mira_probe(struct i2c_client *c, const struct i2c_device_id *id)
 		ret = p10_match_mira(target);
 		if (!ret) {
 			mira = target;
+#ifdef CONFIG_JD_P10_MIR3DA_STOCK_FILTER
+			memset(&mira_filter, 0, sizeof(mira_filter));
+#endif
 			ready = true;
 			sleeping = false;
 			requested = false;
@@ -120,7 +157,7 @@ static int __maybe_unused mira_resume(struct device *dev)
 	int ret;
 
 	mutex_lock(&mira_lock);
-	ret = requested ? p10_configure(mira, true) : p10_match_mira(mira);
+	ret = requested ? mira_configure(mira) : p10_match_mira(mira);
 	ready = !ret;
 	sleeping = false;
 	mutex_unlock(&mira_lock);
