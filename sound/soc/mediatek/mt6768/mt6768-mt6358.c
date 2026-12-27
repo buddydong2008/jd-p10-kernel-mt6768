@@ -10,6 +10,7 @@
 #include <linux/pm_runtime.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include "jd-p10-aw.h"
 
 #include "../common/mtk-afe-platform-driver.h"
 #include "mt6768-afe-common.h"
@@ -84,8 +85,20 @@ static int mt6768_mt6358_spk_amp_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_dapm_context *dapm = w->dapm;
 	struct snd_soc_card *card = dapm->card;
+#ifdef CONFIG_JD_P10_AW_PAIR
+	int ret;
+#endif
 
 	dev_info(card->dev, "%s(), event %d\n", __func__, event);
+
+#ifdef CONFIG_JD_P10_AW_PAIR
+	if (event == SND_SOC_DAPM_POST_PMU || event == SND_SOC_DAPM_PRE_PMD) {
+		ret = jd_p10_aw_event(event == SND_SOC_DAPM_POST_PMU);
+		if (ret)
+			dev_err(card->dev, "JD_AW event=%d error=%d\n", event, ret);
+		return ret;
+	}
+#endif
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
