@@ -39,14 +39,16 @@ int als_data_report_t(int value, int status, int64_t time_stamp)
 		cxt->is_get_valid_als_data_after_enable = true;
 	}
 
-	if (1) {
+	/* JD P10 reports changes. Keep the initial value + 1 event above. */
+	if (!IS_ENABLED(CONFIG_JD_P10_STK_ALS_TEST) ||
+	    value != READ_ONCE(last_als_report_data)) {
 		event.handle = ID_LIGHT;
 		event.flush_action = DATA_ACTION;
 		event.word[0] = value;
 		event.status = status;
 		err = sensor_input_event(cxt->als_mdev.minor, &event);
 		if (err >= 0)
-			last_als_report_data = value;
+			WRITE_ONCE(last_als_report_data, value);
 	}
 
 	return err;
@@ -462,7 +464,7 @@ static ssize_t alsactive_store(struct device *dev,
 	if (handle == ID_LIGHT) {
 		if (en) {
 			cxt->als_enable = 1;
-			last_als_report_data = -1;
+			WRITE_ONCE(last_als_report_data, -1);
 		} else if (!en) {
 			cxt->als_enable = 0;
 		} else {
