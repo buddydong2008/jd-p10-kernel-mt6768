@@ -21,8 +21,12 @@ static int stk_enable(int on)
 		ret = -ENODEV;
 	else if (!sleeping && requested != !!on)
 		ret = p10_als_power(stk, on);
-	if (!ret)
+	if (!ret) {
+		/* Start each new request with an empty light filter. */
+		if (on && !requested)
+			last = 0;
 		requested = !!on;
+	}
 	mutex_unlock(&stk_lock);
 	return ret;
 }
