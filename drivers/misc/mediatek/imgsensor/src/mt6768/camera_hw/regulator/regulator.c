@@ -82,6 +82,59 @@ static int regulator_oc_notify(
 enum IMGSENSOR_RETURN imgsensor_oc_interrupt(
 	enum IMGSENSOR_SENSOR_IDX sensor_idx, bool enable)
 {
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	/* Only the SUB sensor can own an OC registration in this build. */
+	enum IMGSENSOR_RETURN result = IMGSENSOR_RETURN_SUCCESS;
+	struct reg_oc_debug_t *entry;
+	struct regulator *rail;
+	int i;
+
+	if (sensor_idx != IMGSENSOR_SENSOR_IDX_SUB)
+		return IMGSENSOR_RETURN_SUCCESS;
+
+	mutex_lock(&oc_mutex);
+	if (enable) {
+		if (!preg_own || reg_instance.pid != -1) {
+			result = IMGSENSOR_RETURN_ERROR;
+			goto out;
+		}
+		mdelay(5);
+		for (i = 0; i < REGULATOR_TYPE_MAX_NUM; i++) {
+			/* DVDD is a GPIO here. Do not claim a shared rail. */
+			if (i == REGULATOR_TYPE_VCAMD)
+				continue;
+			rail = preg_own->pregulator[sensor_idx][i];
+			if (!rail || atomic_read(&preg_own->enable_cnt[sensor_idx][i]) <= 0 ||
+			    regulator_is_enabled(rail) <= 0) {
+				result = IMGSENSOR_RETURN_ERROR;
+				goto detach;
+			}
+			entry = &reg_oc_debug[sensor_idx][i];
+			entry->name = regulator_control[i].pregulator_type;
+			entry->regulator = rail;
+			entry->nb.notifier_call = regulator_oc_notify;
+			if (devm_regulator_register_notifier(rail, &entry->nb)) {
+				result = IMGSENSOR_RETURN_ERROR;
+				goto detach;
+			}
+			Is_Notify_call[sensor_idx][i] = true;
+		}
+		reg_instance.pid = current->tgid;
+		goto out;
+	}
+detach:
+	reg_instance.pid = -1;
+	for (i = REGULATOR_TYPE_MAX_NUM - 1; i >= 0; i--) {
+		if (!Is_Notify_call[sensor_idx][i])
+			continue;
+		entry = &reg_oc_debug[sensor_idx][i];
+		devm_regulator_unregister_notifier(entry->regulator, &entry->nb);
+		Is_Notify_call[sensor_idx][i] = false;
+	}
+out:
+	mutex_unlock(&oc_mutex);
+	return result;
+#else
 	int i = 0;
 	int ret = 0;
 
@@ -141,6 +194,7 @@ enum IMGSENSOR_RETURN imgsensor_oc_interrupt(
 	}
 	mutex_unlock(&oc_mutex);
 	return IMGSENSOR_RETURN_SUCCESS;
+#endif
 }
 
 enum IMGSENSOR_RETURN imgsensor_oc_init(void)
