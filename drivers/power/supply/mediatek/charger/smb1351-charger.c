@@ -1187,17 +1187,39 @@ static void smb1351_check_type_work(struct work_struct *work)
 	}
 }
 
+static int smb1351_get_usb_vbus(struct smb1351_charger *chip, int *vbus)
+{
+	union power_supply_propval val = { .intval = -1 };
+	struct power_supply *usb = READ_ONCE(chip->usb_psy);
+	int rc;
+
+	if (!usb)
+		return -ENODEV;
+
+	rc = power_supply_get_property(usb, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				       &val);
+	if (rc)
+		return rc;
+	/* A failed AUXADC read can surface as a negative, scaled value. */
+	if (val.intval < 0)
+		return -ENODATA;
+
+	*vbus = val.intval;
+	return 0;
+}
+
 static void smb1351_enable_hvdcp_work(struct work_struct *work)
 {
 
 	struct smb1351_charger *chip = container_of(work,
 			struct smb1351_charger, enable_hvdcp_work.work);
-	union power_supply_propval val;
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	int vbus;
 
-	pr_debug("%s vbus:%d \n", __func__, val.intval);
-	if (val.intval < VBUS_PLUG_OUT_THRESHOLD) {
+	if (smb1351_get_usb_vbus(chip, &vbus))
+		return;
+
+	pr_debug("%s vbus:%d \n", __func__, vbus);
+	if (vbus < VBUS_PLUG_OUT_THRESHOLD) {
 		pr_debug("%s vbus low, return. \n", __func__);
 		_smb1351_enable_hvdcp_det(chip, true);
 	}
@@ -1269,13 +1291,13 @@ static void smb1351_chg_hvdcp_det_work(struct work_struct *work)
 	int rc;
 	int hvdcp_det_status = 0;
 	u8 hvdcp_status = 0, hvdcp_result = 0;
-	union power_supply_propval val;
+	int vbus;
 
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	if (smb1351_get_usb_vbus(chip, &vbus))
+		return;
 
-	pr_debug("%s vbus:%d \n", __func__, val.intval);
-	if (val.intval < VBUS_PLUG_OUT_THRESHOLD) {
+	pr_debug("%s vbus:%d \n", __func__, vbus);
+	if (vbus < VBUS_PLUG_OUT_THRESHOLD) {
 		pr_debug("%s vbus low, return. \n", __func__);
 		return ;
 	}
@@ -1322,11 +1344,17 @@ static void smb1351_float_chg_det_work(struct work_struct *work)
 {
 	struct smb1351_charger *chip = container_of(work,
 			struct smb1351_charger, float_chg_det_work.work);
-	struct charger_manager *cm = chip->chg_consumer->cm;
-	union power_supply_propval val;
+	struct charger_manager *cm;
+	int vbus;
 
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	if (smb1351_get_usb_vbus(chip, &vbus))
+		return;
+	if (!chip->chg_consumer)
+		return;
+	cm = chip->chg_consumer->cm;
+	if (!cm)
+		return;
+
 	if (cm->usb_state != 2 && usb_det_flag == 0) {
 		pr_err("float detected msleep11 1S\n");
 		msleep(1000);
@@ -1334,8 +1362,9 @@ static void smb1351_float_chg_det_work(struct work_struct *work)
 		usb_det_flag = 1;
 	//	return;
 	}
-	pr_err("%s usb_state: %d. vbus: %d\n", __func__, cm->usb_state, val.intval);
-	if (cm->usb_state != 2 && val.intval > VBUS_PLUG_OUT_THRESHOLD && chip->chg_type == STANDARD_HOST) {
+	pr_err("%s usb_state: %d. vbus: %d\n", __func__, cm->usb_state, vbus);
+	if (cm->usb_state != 2 && vbus > VBUS_PLUG_OUT_THRESHOLD &&
+	    chip->chg_type == STANDARD_HOST) {
 		chip->chg_type = NONSTANDARD_CHARGER;
 		smb1351_psy_chg_type_changed(chip, false);
 		chip->mt_chg->usb_desc.type = POWER_SUPPLY_TYPE_USB_FLOAT;
@@ -1511,14 +1540,13 @@ static irqreturn_t smb1351_chg_stat_handler(int irq, void *dev_id)
 	u8 rt_stat, prev_rt_stat;
 	int rc;
 	int handler_count = 0;
-	union power_supply_propval val;
+	int vbus;
 
 	mutex_lock(&chip->irq_complete);
 
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	pr_info(" %s read vbus : %d. otg_enable:%d. \n",
-			__func__, val.intval, chip->otg_enable);
+	if (!smb1351_get_usb_vbus(chip, &vbus))
+		pr_info(" %s read vbus : %d. otg_enable:%d. \n",
+			__func__, vbus, chip->otg_enable);
 //1409 520 064
 // 	if (val.intval < VBUS_PLUG_OUT_THRESHOLD) {
 // 		/*set smb_susp pin low*/
@@ -2550,10 +2578,12 @@ static int smb1351_set_hvdcp_dpdm(struct charger_device *chg_dev)
 	int i;
 	u8 reg;
 	int vbus_diff, sub_count;
-	union power_supply_propval val;
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	vbus_diff = val.intval - 5800;
+	int vbus;
+
+	rc = smb1351_get_usb_vbus(chip, &vbus);
+	if (rc)
+		return rc;
+
 	vbus_diff = 7000 - 5000;
 	sub_count = vbus_diff / 200;
 	rc = smb1351_read_reg(chip, VARIOUS_FUNC_3_REG, &reg);
@@ -2574,7 +2604,8 @@ static int smb1351_set_hvdcp_dpdm(struct charger_device *chg_dev)
 	if (rc)
 		pr_err("Couldn't write CMD_HVDCP_REG rc=%d\n", rc);
 
-	pr_err("before sub vbus: %d sub_count: %d\n", val.intval, sub_count);
+	pr_err("before sub vbus: %d sub_count: %d\n",
+	       vbus, sub_count);
 	// for (i = 0; i <= sub_count; i++) {
 	// 	rc = smb1351_masked_write(chip, CMD_HVDCP_REG,
 	// 			CMD_HVDCP_DEC_BIT, CMD_HVDCP_DEC_BIT);
@@ -3269,15 +3300,6 @@ static int smb1351_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct smb1351_charger *chip = i2c_get_clientdata(client);
-	union power_supply_propval val;
-	int usb_present = 0;
-
-	power_supply_get_property(chip->usb_psy,
-			POWER_SUPPLY_PROP_PRESENT, &val);
-	usb_present = val.intval;
-	// if (usb_present)
-	// 	schedule_delayed_work(&chip->conn_therm_work,
-	// 			msecs_to_jiffies(THERM_REG_RECHECK_DELAY_5S));
 
 	/* no suspend resume activities for parallel charger */
 	if (chip->parallel_charger)
