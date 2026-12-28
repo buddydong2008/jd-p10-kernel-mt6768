@@ -1,0 +1,84 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery_core.c b/drivers/power/supply/mediatek/battery/mtk_battery_core.c
+index ebd83ab3e4762cf38a859533fa64c07fdb2bc2e3..c47be29d11e797da4a238560a1be2fa840c9a1df 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery_core.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery_core.c
+@@ -1225,0 +1226,47 @@
++
++/* Slot zero always comes from the per-temperature scalar. */
++static int jd_p10_fg_endpoints(const struct device_node *np, int active)
++{
++	const char *rkey = "g_FG_charge_PSEUDO100_row";
++	const char *ckey = "g_FG_charge_PSEUDO100_col";
++	const char *key = "g_FG_charge_PSEUDO100";
++	const __be32 *cells;
++	u32 rows, cols, i, j;
++	int bytes;
++
++	if (!of_find_property(np, rkey, NULL) &&
++	    !of_find_property(np, ckey, NULL) &&
++	    !of_find_property(np, key, NULL))
++		return 0;
++
++	if (active < 2 || active > MAX_TABLE ||
++	    of_property_count_u32_elems(np, rkey) != 1 ||
++	    of_property_count_u32_elems(np, ckey) != 1 ||
++	    of_property_read_u32(np, rkey, &rows) ||
++	    of_property_read_u32(np, ckey, &cols) ||
++	    !rows || rows >= MAX_CHARGE_RDC ||
++	    cols < (u32)active || cols > MAX_TABLE)
++		return -EINVAL;
++
++	cells = of_get_property(np, key, &bytes);
++	if (!cells || bytes <= 0 ||
++	    (u32)bytes != rows * cols * sizeof(*cells))
++		return -EINVAL;
++
++	/* Check the complete matrix before changing any charge slot. */
++	for (i = 0; i < rows * cols; i++) {
++		u32 val = be32_to_cpu(cells[i]);
++
++		if (!val || val > 100)
++			return -ERANGE;
++	}
++	for (i = 0; i < cols; i++) {
++		struct fuel_gauge_table *t = &fg_table_cust_data.fg_profile[i];
++
++		for (j = 0; j < rows; j++)
++			t->r_pseudo100.pseudo[j + 1] =
++				be32_to_cpu(cells[i * rows + j]) *
++				UNIT_TRANS_100;
++	}
++	return 0;
++}
+@@ -1296,0 +1344 @@
++#ifndef CONFIG_JD_P10_FG_PROFILES
+@@ -1297,0 +1346 @@
++#endif
+@@ -1841,0 +1891 @@
++#ifndef CONFIG_JD_P10_FG_PROFILES
+@@ -1845,0 +1896,7 @@
++	/* Keep the default parser within the non-reserved slots too. */
++	if (r_pseudo100_raw < 0 || r_pseudo100_raw >= MAX_CHARGE_RDC) {
++		bm_err("Ignoring charge PSEUDO100 rows %d\n",
++		       r_pseudo100_raw);
++		r_pseudo100_raw = 0;
++	}
++#endif
+@@ -1862,0 +1920,7 @@
++#ifdef CONFIG_JD_P10_FG_PROFILES
++	if (!curve_err) {
++		ret = jd_p10_fg_endpoints(np, active_table);
++		if (ret)
++			bm_err("JD P10 using scalar PSEUDO100 (%d)\n", ret);
++	}
++#else
+@@ -1875,0 +1940 @@
++#endif
+diff --git a/drivers/power/supply/mediatek/battery/Kconfig b/drivers/power/supply/mediatek/battery/Kconfig
+index 743578406d070c80b61466d97f7e66dc5b518959..0ea47d158210033c8f115b2a722a53111a74cb58 100644
+--- a/drivers/power/supply/mediatek/battery/Kconfig
++++ b/drivers/power/supply/mediatek/battery/Kconfig
+@@ -56,0 +57,3 @@
++	  Validate the optional charge PSEUDO100 matrix separately.
++	  Ignore it if the curves or matrix are invalid. In that case,
++	  use the scalar endpoints for all five charge slots.
