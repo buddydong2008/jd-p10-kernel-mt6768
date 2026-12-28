@@ -1,0 +1,26 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery.c b/drivers/power/supply/mediatek/battery/mtk_battery.c
+index 90e11ea8d7b6b2ae7c0a5b6abac222b0940f2317..fcdd7c12469c2d0e81bb058d659eceda05a0d057 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery.c
+@@ -651,0 +652,4 @@
++#ifdef CONFIG_JD_P10_FG_CURRENT_NOW
++		/* JD P10 stock battery and this tree's bms are charge-positive. */
++		if (!b_ischarging)
++#else
+@@ -652,0 +657 @@
++#endif
+diff --git a/drivers/power/supply/mediatek/battery/Kconfig b/drivers/power/supply/mediatek/battery/Kconfig
+index 050ddfd61b41e91048d7af8e0839159d898a5628..02966e758180dab3881bca39e52257769297d634 100644
+--- a/drivers/power/supply/mediatek/battery/Kconfig
++++ b/drivers/power/supply/mediatek/battery/Kconfig
+@@ -79,0 +80,10 @@
++
++config JD_P10_FG_CURRENT_NOW
++	bool "JD P10 stock polarity for battery current_now"
++	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
++	depends on (JD_P10_USB_CHRDET || TCPC_HUSB311) && CHARGER_SGM415XX
++	help
++	  Report positive battery current when the gauge indicates charging,
++	  as on the JD P10 stock image. This changes the battery power supply
++	  CURRENT_NOW property for all readers. Leave disabled to retain the
++	  inherited polarity.
