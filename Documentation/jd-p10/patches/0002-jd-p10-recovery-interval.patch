@@ -1,0 +1,17 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery_recovery.c b/drivers/power/supply/mediatek/battery/mtk_battery_recovery.c
+index 773f50821f16e4c78b5e9068334003eccf15249a..671c6a9b61863898a208883f9cbbbfe4c8367eb8 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery_recovery.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery_recovery.c
+@@ -263,0 +264,6 @@
++
++	/* At zero use the low-charge interval already limited above. */
++	if (!ui_soc) {
++		lt_gap = ht_gap;
++		return;
++	}
+@@ -1441,0 +1448,2 @@
++			/* Report the sample selected for Qmax. */
++			j = 99;
+@@ -1474,0 +1483,2 @@
++			/* Report the sample selected for Qmax. */
++			j = 99;
