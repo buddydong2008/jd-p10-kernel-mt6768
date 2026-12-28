@@ -7,4 +7,14 @@ config MTK_IMGSENSOR
 	  CUSTOM_KERNEL_MAIN_BACKUP_IMGSENSOR, CUSTOM_KERNEL_SUB_IMGSENSOR,
 	  and CUSTOM_KERNEL_SUB_BACKUP_IMGSENSOR
 
+config JD_P10_CAMERA_RESOURCES
+	bool "JD P10 camera clock pins and main digital supply"
+	depends on MTK_IMGSENSOR && MACH_MT6768
+	depends on ARCH_MTK_PROJECT = "tb8786p1_64_k419"
+	default n
+	help
+	  Use the main camera DVDD regulator on the JD P10. If the main
+	  or sub camera lacks a drive-specific clock pin state, use the
+	  board's common on state. No sensor is registered by this option.
+
 source "drivers/misc/mediatek/imgsensor/src/Kconfig"

@@ -3,6 +3,10 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#ifdef CONFIG_JD_P10_CAMERA_RESOURCES
+#include <linux/err.h>
+#include <linux/errno.h>
+#endif
 #include "mclk.h"
 
 struct MCLK_PINCTRL_NAMES mclk_pinctrl_list[MCLK_STATE_MAX_NUM] = {
@@ -38,6 +42,32 @@ static enum IMGSENSOR_RETURN mclk_release(void *pinstance)
 	return IMGSENSOR_RETURN_SUCCESS;
 
 }
+
+#ifdef CONFIG_JD_P10_CAMERA_RESOURCES
+/* JD P10 exposes one active mux per slot, without drive-strength states. */
+static void jd_p10_mclk_fallback(struct mclk *pinst, unsigned int slot,
+				 unsigned int level)
+{
+	struct pinctrl_state **states;
+	const char *on;
+
+	if (slot == IMGSENSOR_SENSOR_IDX_MAIN)
+		on = "cam0_mclk_on";
+	else if (slot == IMGSENSOR_SENSOR_IDX_SUB)
+		on = "cam1_mclk_on";
+	else
+		return;
+
+	states = pinst->ppinctrl_state[slot];
+	if (level == MCLK_STATE_DISABLE ||
+	    IS_ERR_OR_NULL(states[MCLK_STATE_DISABLE]) ||
+	    !IS_ERR(states[level]) || PTR_ERR(states[level]) != -ENODEV)
+		return;
+
+	states[level] = pinctrl_lookup_state(pinst->ppinctrl, on);
+}
+#endif
+
 static enum IMGSENSOR_RETURN mclk_init(void *pinstance)
 {
 	struct mclk *pinst = (struct mclk *)pinstance;
@@ -71,6 +101,9 @@ static enum IMGSENSOR_RETURN mclk_init(void *pinstance)
 				pinst->ppinctrl_state[i][j] =
 			    pinctrl_lookup_state(pinst->ppinctrl,
 							str_pinctrl_name);
+#ifdef CONFIG_JD_P10_CAMERA_RESOURCES
+				jd_p10_mclk_fallback(pinst, i, j);
+#endif
 				if (IS_ERR(pinst->ppinctrl_state[i][j])) {
 					pr_debug("%s : pinctrl err, %s\n",
 						__func__,
