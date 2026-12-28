@@ -1096,6 +1096,7 @@ static enum power_supply_property jd_online[] = { POWER_SUPPLY_PROP_ONLINE };
 static enum power_supply_property jd_present[] = { POWER_SUPPLY_PROP_PRESENT };
 static enum power_supply_property jd_usb_props[] = {
 	POWER_SUPPLY_PROP_ONLINE, POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_CURRENT_MAX, POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 static enum power_supply_usb_type jd_usb_types[] = {
 	POWER_SUPPLY_USB_TYPE_UNKNOWN, POWER_SUPPLY_USB_TYPE_SDP,
@@ -1138,6 +1139,17 @@ static int jd_get_property(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		}
 		return 0;
+	}
+	/* Stock USB defaults in uA and uV, independent of negotiation. */
+	if (psy->desc == &mt->usb_desc) {
+		if (prop == POWER_SUPPLY_PROP_CURRENT_MAX) {
+			val->intval = 500000;
+			return 0;
+		}
+		if (prop == POWER_SUPPLY_PROP_VOLTAGE_MAX) {
+			val->intval = 5000000;
+			return 0;
+		}
 	}
 	if (prop != POWER_SUPPLY_PROP_ONLINE)
 		return -EINVAL;
