@@ -1,0 +1,32 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery.c b/drivers/power/supply/mediatek/battery/mtk_battery.c
+index fcdd7c12469c2d0e81bb058d659eceda05a0d057..243b06d40d7c0f32a318019cc7c8eff13ed2aef3 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery.c
+@@ -474,0 +475,3 @@
++#ifdef CONFIG_JD_P10_FG_BATTERY_TEXT
++		val->strval = "";
++#else
+@@ -475,0 +479 @@
++#endif
+@@ -718,0 +723,3 @@
++#ifdef CONFIG_JD_P10_FG_BATTERY_TEXT
++		val->strval = "";
++#else
+@@ -719,0 +727 @@
++#endif
+diff --git a/drivers/power/supply/mediatek/battery/Kconfig b/drivers/power/supply/mediatek/battery/Kconfig
+index 02966e758180dab3881bca39e52257769297d634..a0ea2a9d5fcc3a1bad4051a01449be789e3bea81 100644
+--- a/drivers/power/supply/mediatek/battery/Kconfig
++++ b/drivers/power/supply/mediatek/battery/Kconfig
+@@ -89,0 +90,11 @@
++
++config JD_P10_FG_BATTERY_TEXT
++	bool "JD P10: report battery_type as an empty string"
++	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
++	depends on (JD_P10_USB_CHRDET || TCPC_HUSB311) && CHARGER_SGM415XX
++	default n
++	help
++	  Use a string for battery_type on the battery and bms supplies.
++	  The board has no verified battery model name. Keep the empty
++	  reading for profile zero and leave the numeric batt_id intact.
++	  This does not select a profile or change charging behavior.
