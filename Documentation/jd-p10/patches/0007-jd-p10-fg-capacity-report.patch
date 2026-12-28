@@ -1,0 +1,65 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery.c b/drivers/power/supply/mediatek/battery/mtk_battery.c
+index 243b06d40d7c0f32a318019cc7c8eff13ed2aef3..6c1ad4a9491d4100d9635b07c0d1ab6d02c7d1f3 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery.c
+@@ -585,0 +586,33 @@
++#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
++/* Return a readout only. Never modify the profile or the gauge state. */
++static bool jd_p10_capacity_report(bool counter, int *result)
++{
++	static const int temp[] = { 50, 25, 10, 0, -6, -10 };
++	const struct fuel_gauge_table *p = fg_table_cust_data.fg_profile;
++	unsigned int i;
++	int q, ui = 100;
++
++	if (READ_ONCE(gm.battery_id) ||
++	    READ_ONCE(fg_table_cust_data.active_table_number) != 6)
++		return false;
++
++	for (i = 0; i < ARRAY_SIZE(temp); i++)
++		if (READ_ONCE(p[i].temperature) != temp[i] ||
++		    READ_ONCE(p[i].size) != 100)
++			return false;
++
++	q = READ_ONCE(p[0].q_max);
++	if (q <= 0 || q > INT_MAX / 1000)
++		return false;
++	if (counter) {
++		ui = READ_ONCE(gm.ui_soc);
++		if (ui < 0 || ui > 100)
++			return false;
++	}
++
++	/* The stock counter uses internal UI, not the display override. */
++	*result = q * 10 * ui;
++	return true;
++}
++#endif
++
+@@ -669,0 +703,4 @@
++#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
++		if (jd_p10_capacity_report(false, &val->intval))
++			break;
++#endif
+@@ -675,0 +713,4 @@
++#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
++		if (jd_p10_capacity_report(true, &val->intval))
++			break;
++#endif
+diff --git a/drivers/power/supply/mediatek/battery/Kconfig b/drivers/power/supply/mediatek/battery/Kconfig
+index 6579cb3a0d8ea7f9f366f234dd426732fc0f569b..de585ae432cd839ceb1e77bfb541890c99770d25 100644
+--- a/drivers/power/supply/mediatek/battery/Kconfig
++++ b/drivers/power/supply/mediatek/battery/Kconfig
+@@ -110,0 +111,12 @@
++
++config JD_P10_FG_STOCK_CAPACITY
++	bool "JD P10: use stock battery full and charge counter reporting"
++	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
++	depends on (JD_P10_USB_CHRDET || TCPC_HUSB311) && CHARGER_SGM415XX
++	default n
++	help
++	  Use the ID 0 table header for the battery charge_full and
++	  charge_counter properties on the six-table JD P10 layout.
++	  Affects all readers of these properties, including uevents.
++	  Keep the inherited bms and design capacity readings. This does
++	  not change the profile data, charge controls or calibration.
