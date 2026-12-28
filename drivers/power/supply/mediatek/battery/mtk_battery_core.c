@@ -1098,6 +1098,90 @@ static int fg_read_dts_val_by_idx(const struct device_node *np,
 	return 0;
 }
 
+#ifdef CONFIG_JD_P10_FG_PROFILES
+struct jd_p10_fg_curve {
+	const __be32 *data;
+	u32 rows;
+	u32 cols;
+};
+
+static int jd_p10_fg_read_curve(const struct device_node *np, int id,
+				int t, struct jd_p10_fg_curve *curve)
+{
+	const struct fuel_gauge_table *p = &fg_table_cust_data.fg_profile[t];
+	char key[48];
+	int bytes;
+	u32 i, j;
+
+	snprintf(key, sizeof(key), "battery%d_profile_t%d_num", id, t);
+	if (of_property_count_u32_elems(np, key) != 1 ||
+	    of_property_read_u32(np, key, &curve->rows) ||
+	    curve->rows < 2 || curve->rows > ARRAY_SIZE(p->fg_profile))
+		return -EINVAL;
+
+	snprintf(key, sizeof(key), "battery%d_profile_t%d_col", id, t);
+	if (of_property_count_u32_elems(np, key) != 1 ||
+	    of_property_read_u32(np, key, &curve->cols) ||
+	    (curve->cols != 3 && curve->cols != 4))
+		return -EINVAL;
+
+	/* The original DT has one extra complete row per curve. */
+	snprintf(key, sizeof(key), "battery%d_profile_t%d", id, t);
+	curve->data = of_get_property(np, key, &bytes);
+	if (!curve->data || bytes <= 0 ||
+	    bytes % (curve->cols * sizeof(__be32)) ||
+	    bytes / sizeof(__be32) < curve->rows * curve->cols)
+		return -EINVAL;
+
+	for (i = 0; i < curve->rows; i++) {
+		const __be32 *row = curve->data + i * curve->cols;
+
+		for (j = 1; j < curve->cols; j++)
+			if (be32_to_cpu(row[j]) > 0xffff)
+				return -ERANGE;
+	}
+	return 0;
+}
+
+static int jd_p10_fg_validate(const struct device_node *np, int id, int n,
+			      struct jd_p10_fg_curve *curves)
+{
+	int i, ret;
+
+	if (of_property_count_u32_elems(np, "ACTIVE_TABLE") != 1 ||
+	    n < 2 || n > MAX_TABLE)
+		return -EINVAL;
+
+	for (i = 0; i < n; i++) {
+		ret = jd_p10_fg_read_curve(np, id, i, &curves[i]);
+		if (ret)
+			return ret;
+		/* The daemon and recovery both index by the first curve. */
+		if (i && curves[i].rows != curves[0].rows)
+			return -EINVAL;
+	}
+	return 0;
+}
+
+static void jd_p10_fg_load(int t, const struct jd_p10_fg_curve *curve)
+{
+	struct fuel_gauge_table *table = &fg_table_cust_data.fg_profile[t];
+	u32 i;
+
+	table->size = curve->rows;
+	for (i = 0; i < ARRAY_SIZE(table->fg_profile); i++) {
+		struct FUELGAUGE_PROFILE_STRUCT *p = &table->fg_profile[i];
+		u32 j = min(i, curve->rows - 1);
+		const __be32 *row = curve->data + j * curve->cols;
+
+		p->mah = be32_to_cpu(row[0]);
+		p->voltage = be32_to_cpu(row[1]);
+		p->resistance = be32_to_cpu(row[2]);
+		p->resistance2 = curve->cols == 4 ?
+			be32_to_cpu(row[3]) : p->resistance;
+	}
+}
+#else
 static void fg_custom_parse_table(const struct device_node *np,
 		const char *node_srting,
 		struct FUELGAUGE_PROFILE_STRUCT *profile_struct, int column)
@@ -1161,14 +1245,21 @@ static void fg_custom_parse_table(const struct device_node *np,
 		idx = idx + column;
 	}
 }
+#endif
 
 void fg_custom_init_from_dts(struct platform_device *dev)
 {
 	struct device_node *np = dev->dev.of_node;
 	unsigned int val;
-	int bat_id, multi_battery, active_table, i, j, ret, column;
+	int bat_id, multi_battery, active_table, i, j, ret;
 	int r_pseudo100_raw = 0, r_pseudo100_col = 0;
 	char node_name[128];
+#ifdef CONFIG_JD_P10_FG_PROFILES
+	struct jd_p10_fg_curve curves[MAX_TABLE];
+	int curve_err;
+#else
+	int column;
+#endif
 
 	fgauge_get_profile_id();
 	bat_id = gm.battery_id;
@@ -1176,6 +1267,10 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 		bat_id = 0;
 	bm_err("%s bat_id = %d\n", __func__, bat_id);
 
+#ifdef CONFIG_JD_P10_FG_PROFILES
+	active_table = 0;
+	multi_battery = 0;
+#endif
 	fg_read_dts_val(np, "MULTI_BATTERY", &(multi_battery), 1);
 	fg_read_dts_val(np, "ACTIVE_TABLE", &(active_table), 1);
 
@@ -1556,6 +1651,16 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 	fg_read_dts_val(np, "GM30_DISABLE_NAFG", &(fg_cust_data.disable_nafg),
 		1);
 
+#ifdef CONFIG_JD_P10_FG_PROFILES
+	curve_err = jd_p10_fg_validate(np, bat_id, active_table, curves);
+	if (curve_err) {
+		bm_err("JD P10 keeping default battery profiles (%d)\n",
+		       curve_err);
+		active_table = fg_table_cust_data.active_table_number;
+	} else {
+		fg_table_cust_data.active_table_number = active_table;
+	}
+#else
 	fg_read_dts_val(np, "ACTIVE_TABLE",
 		&(fg_table_cust_data.active_table_number), 1);
 
@@ -1565,6 +1670,7 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 #else
 	if (fg_table_cust_data.active_table_number == 0)
 		fg_table_cust_data.active_table_number = 4;
+#endif
 #endif
 
 	bm_err("fg active table:%d\n",
@@ -1738,6 +1844,12 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 
 	/* END of pseudo100 */
 
+#ifdef CONFIG_JD_P10_FG_PROFILES
+	if (!curve_err) {
+		for (i = 0; i < active_table; i++)
+			jd_p10_fg_load(i, &curves[i]);
+	}
+#else
 	for (i = 0; i < fg_table_cust_data.active_table_number; i++) {
 		sprintf(node_name, "battery%d_profile_t%d_num", bat_id, i);
 		fg_read_dts_val(np, node_name,
@@ -1760,6 +1872,7 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 		fg_custom_parse_table(np, node_name,
 			fg_table_cust_data.fg_profile[i].fg_profile, column);
 	}
+#endif
 		}
 
 #endif	/* end of CONFIG_OF */

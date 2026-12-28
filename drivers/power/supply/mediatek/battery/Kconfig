@@ -44,3 +44,13 @@ config JD_P10_NTC10
 	  Use the JD P10 stock 10k NTC table with its 24k pull-up.
 	  For offline comparison and board validation only. No changes
 	  to charge limits, trip thresholds or thermal policy.
+
+config JD_P10_FG_PROFILES
+	bool "JD P10 strict GM30 device tree profile checks"
+	depends on MACH_MT6768 && OF && MTK_GAUGE_VERSION = 30
+	default n
+	help
+	  Check the full set of battery curves before loading any rows.
+	  Require explicit row and column counts and equal active lengths
+	  for the shared interpolation loop. Retain the built-in rows and
+	  counts if validation fails. Keep disabled on other boards.
