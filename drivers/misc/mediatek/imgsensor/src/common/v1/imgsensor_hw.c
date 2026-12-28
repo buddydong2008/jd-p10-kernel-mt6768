@@ -11,12 +11,95 @@
 
 #include "../../../inc/kd_camera_typedef.h"
 #include "../../../inc/kd_camera_feature.h"
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+#include "../../../inc/kd_imgsensor.h"
+#include <linux/mutex.h>
+#endif
 
 
 #include "imgsensor_hw.h"
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+/* The secondary camera is the only registered sensor in this build.
+ * Track completed operations separately, including the two PDN and RST
+ * levels. A failed disable can then be retried without a second disable
+ * of a different consumer.
+ */
+static DEFINE_MUTEX(jd_p10_sub_lock);
+
+static enum IMGSENSOR_RETURN jd_p10_sub_set(struct IMGSENSOR_HW *hw,
+		struct IMGSENSOR_HW_POWER_INFO *info, bool on)
+{
+	const enum IMGSENSOR_SENSOR_IDX slot = IMGSENSOR_SENSOR_IDX_SUB;
+	enum IMGSENSOR_HW_ID id;
+	struct IMGSENSOR_HW_DEVICE *dev;
+
+	if (info->pin <= IMGSENSOR_HW_PIN_NONE ||
+	    info->pin >= IMGSENSOR_HW_PIN_MAX_NUM)
+		return IMGSENSOR_RETURN_ERROR;
+	id = hw->sensor_pwr[slot].id[info->pin];
+	if ((unsigned int)id >= IMGSENSOR_HW_ID_MAX_NUM)
+		return IMGSENSOR_RETURN_ERROR;
+	dev = hw->pdev[id];
+	if (!dev || !dev->set)
+		return IMGSENSOR_RETURN_ERROR;
+	return dev->set(dev->pinstance, slot, info->pin,
+			on ? info->pin_state_on : info->pin_state_off);
+}
+
+static enum IMGSENSOR_RETURN jd_p10_sub_power(struct IMGSENSOR_HW *hw,
+		enum IMGSENSOR_HW_POWER_STATUS status)
+{
+	struct IMGSENSOR_HW_POWER_SEQ *seq = sensor_power_sequence;
+	struct IMGSENSOR_HW_POWER_INFO *steps = seq->pwr_info;
+	enum IMGSENSOR_RETURN ret = IMGSENSOR_RETURN_SUCCESS;
+	int i;
+
+	if (!seq->name || strcmp(seq->name, JD_P10_GC5035SUB_NAME) ||
+	    steps[0].pin == IMGSENSOR_HW_PIN_NONE)
+		return IMGSENSOR_RETURN_ERROR;
+
+	mutex_lock(&jd_p10_sub_lock);
+	if (status == IMGSENSOR_HW_POWER_STATUS_ON) {
+		if (hw->jd_sub_pending) {
+			ret = IMGSENSOR_RETURN_ERROR;
+			goto out;
+		}
+		for (i = 0; i < IMGSENSOR_HW_POWER_INFO_MAX; i++) {
+			if (steps[i].pin == IMGSENSOR_HW_PIN_NONE) {
+				mdelay(5);
+				goto out;
+			}
+			if (jd_p10_sub_set(hw, &steps[i], true) !=
+			    IMGSENSOR_RETURN_SUCCESS)
+				break;
+			hw->jd_sub_pending |= 1U << i;
+			mdelay(steps[i].pin_on_delay);
+		}
+		/* Abort before the first sensor transfer. */
+		ret = IMGSENSOR_RETURN_ERROR;
+	}
+	for (i = IMGSENSOR_HW_POWER_INFO_MAX - 1; i >= 0; i--) {
+		if (!(hw->jd_sub_pending & (1U << i)))
+			continue;
+		mdelay(steps[i].pin_on_delay);
+		if (jd_p10_sub_set(hw, &steps[i], false) !=
+		    IMGSENSOR_RETURN_SUCCESS)
+			ret = IMGSENSOR_RETURN_ERROR;
+		else
+			hw->jd_sub_pending &= ~(1U << i);
+	}
+out:
+	mutex_unlock(&jd_p10_sub_lock);
+	return ret;
+}
+#endif
+
 enum IMGSENSOR_RETURN imgsensor_hw_release_all(struct IMGSENSOR_HW *phw)
 {
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	return jd_p10_sub_power(phw, IMGSENSOR_HW_POWER_STATUS_OFF);
+#else
 	int i;
 
 	for (i = 0; i < IMGSENSOR_HW_ID_MAX_NUM; i++) {
@@ -24,6 +107,7 @@ enum IMGSENSOR_RETURN imgsensor_hw_release_all(struct IMGSENSOR_HW *phw)
 			(phw->pdev[i]->release)(phw->pdev[i]->pinstance);
 	}
 	return IMGSENSOR_RETURN_SUCCESS;
+#endif
 }
 enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw)
 {
@@ -83,6 +167,7 @@ enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw)
 	return IMGSENSOR_RETURN_SUCCESS;
 }
 
+#ifndef CONFIG_JD_P10_CAMERA_GC5035SUB
 static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	struct IMGSENSOR_HW             *phw,
 	enum   IMGSENSOR_SENSOR_IDX      sensor_idx,
@@ -169,6 +254,8 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	return IMGSENSOR_RETURN_SUCCESS;
 }
 
+#endif
+
 enum IMGSENSOR_RETURN imgsensor_hw_power(
 	struct IMGSENSOR_HW     *phw,
 	struct IMGSENSOR_SENSOR *psensor,
@@ -176,8 +263,15 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 	enum IMGSENSOR_HW_POWER_STATUS pwr_status)
 {
 	enum IMGSENSOR_SENSOR_IDX sensor_idx = psensor->inst.sensor_idx;
+#ifndef CONFIG_JD_P10_CAMERA_GC5035SUB
 	char str_index[LENGTH_FOR_SNPRINTF];
 	int ret = 0;
+#else
+	if (sensor_idx != IMGSENSOR_SENSOR_IDX_SUB ||
+	    !curr_sensor_name ||
+	    strcmp(curr_sensor_name, JD_P10_GC5035SUB_NAME))
+		return IMGSENSOR_RETURN_ERROR;
+#endif
 
 	pr_info(
 		"sensor_idx %d, power %d curr_sensor_name %s, enable list %s\n",
@@ -193,6 +287,9 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 		return IMGSENSOR_RETURN_ERROR;
 
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	return jd_p10_sub_power(phw, pwr_status);
+#else
 	ret = snprintf(str_index, sizeof(str_index), "%d", sensor_idx);
 	if (ret == 0) {
 		pr_info("Error! snprintf allocate 0");
@@ -214,5 +311,5 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 	    curr_sensor_name);
 
 	return IMGSENSOR_RETURN_SUCCESS;
+#endif
 }
-

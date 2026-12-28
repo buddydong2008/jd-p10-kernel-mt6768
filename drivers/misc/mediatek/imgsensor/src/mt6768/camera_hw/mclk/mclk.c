@@ -189,6 +189,12 @@ pinst->ppinctrl_state[(unsigned int)sensor_idx][(unsigned int)state_index];
 
 #endif
 		mutex_lock(&pinctrl_mutex);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+		if (IS_ERR_OR_NULL(pinst->ppinctrl) ||
+		    IS_ERR_OR_NULL(ppinctrl_state) ||
+		    pinctrl_select_state(pinst->ppinctrl, ppinctrl_state))
+			ret = IMGSENSOR_RETURN_ERROR;
+#else
 		if (ppinctrl_state != NULL && !IS_ERR(ppinctrl_state))
 			pinctrl_select_state(pinst->ppinctrl, ppinctrl_state);
 		else
@@ -199,6 +205,7 @@ pinst->ppinctrl_state[(unsigned int)sensor_idx][(unsigned int)state_index];
 			    pin,
 			    pin_state,
 				pinst->drive_current[(unsigned int)sensor_idx]);
+#endif
 		mutex_unlock(&pinctrl_mutex);
 	}
 	return ret;

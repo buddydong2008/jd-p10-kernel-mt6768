@@ -251,6 +251,17 @@ static enum IMGSENSOR_RETURN regulator_set(
 		&preg->enable_cnt[(unsigned int)sensor_idx][
 			reg_type_offset + pin - IMGSENSOR_HW_PIN_AVDD];
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (!pregulator)
+		return IMGSENSOR_RETURN_ERROR;
+	if (pin_state == IMGSENSOR_HW_PIN_STATE_LEVEL_0) {
+		/* Pair only enables owned by this sensor. */
+		if (atomic_read(enable_cnt) <= 0 || regulator_disable(pregulator))
+			return IMGSENSOR_RETURN_ERROR;
+		atomic_dec(enable_cnt);
+		return IMGSENSOR_RETURN_SUCCESS;
+	}
+#endif
 	if (pregulator) {
 		if (pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0) {
 
@@ -266,6 +277,9 @@ static enum IMGSENSOR_RETURN regulator_set(
 				    pin,
 				    regulator_voltage[
 				   pin_state - IMGSENSOR_HW_PIN_STATE_LEVEL_0]);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+				return IMGSENSOR_RETURN_ERROR;
+#endif
 			}
 			if (regulator_enable(pregulator)) {
 				pr_err(

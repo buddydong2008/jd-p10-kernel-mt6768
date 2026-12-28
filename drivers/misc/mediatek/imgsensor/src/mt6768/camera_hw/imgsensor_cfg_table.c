@@ -117,7 +117,7 @@ struct IMGSENSOR_HW_CFG imgsensor_custom_config[] = {
 };
 
 struct IMGSENSOR_HW_POWER_SEQ platform_power_sequence[] = {
-#ifdef MIPI_SWITCH
+#if defined(MIPI_SWITCH) && !defined(CONFIG_JD_P10_CAMERA_GC5035SUB)
 	{
 		PLATFORM_POWER_SEQ_NAME,
 		{
@@ -165,6 +165,25 @@ struct IMGSENSOR_HW_POWER_SEQ platform_power_sequence[] = {
 
 /* Legacy design */
 struct IMGSENSOR_HW_POWER_SEQ sensor_power_sequence[] = {
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+#ifdef G88_PROJECT
+#error "JD P10 SUB needs the MT6768 GPIO DVDD and regulator AVDD routes"
+#endif
+	{
+		JD_P10_GC5035SUB_NAME,
+		{
+			{SensorMCLK, Vol_High, 0},
+			{PDN, Vol_Low, 1},
+			/* Stock waits 10 ms then 5 ms on an ignored AFVDD. */
+			{RST, Vol_Low, 15},
+			{DOVDD, Vol_1800, 5},
+			{DVDD, Vol_High, 5},
+			{AVDD, Vol_2800, 5},
+			{PDN, Vol_High, 5},
+			{RST, Vol_High, 5},
+		},
+	},
+#endif
 #if defined(GC08A3_MIPI_RAW)
 	{
 		SENSOR_DRVNAME_GC08A3_MIPI_RAW,

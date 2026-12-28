@@ -15,7 +15,9 @@
  *     mediatek\custom\common\hal\imgsensor\src\sensorlist.cpp
  */
 struct IMGSENSOR_INIT_FUNC_LIST kdSensorList[MAX_NUM_OF_SUPPORT_SENSOR] = {
-#ifdef CONFIG_TARGET_PRODUCT_LANCELOT
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	{JD_P10_GC5035SUB_ID, JD_P10_GC5035SUB_NAME, GC5035MIPI_RAW_SensorInit},
+#elif defined(CONFIG_TARGET_PRODUCT_LANCELOT)
 // main
 #if defined(OV13B10_OFILM_MIPI_RAW)
 	{OV13B10_OFILM_SENSOR_ID,

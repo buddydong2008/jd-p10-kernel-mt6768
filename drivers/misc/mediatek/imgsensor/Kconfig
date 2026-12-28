@@ -17,4 +17,16 @@ config JD_P10_CAMERA_RESOURCES
 	  or sub camera lacks a drive-specific clock pin state, use the
 	  board's common on state. No sensor is registered by this option.
 
+config JD_P10_CAMERA_GC5035SUB
+	bool "JD P10 experimental GC5035SUB only"
+	depends on JD_P10_CAMERA_RESOURCES && MTK_PLATFORM = "mt6768"
+	depends on CUSTOM_KERNEL_IMGSENSOR = ""
+	depends on !TARGET_PRODUCT_LANCELOT && !TARGET_PRODUCT_MERLIN
+	default n
+	help
+	  Test a single secondary sensor with the JD P10 vendor camera list.
+	  Use the in-tree GC5035 code, but still read the physical ID 0x5035.
+	  The vendor list expects logical ID 0x5036 at index two. Leave off
+	  for other sensor lists or if the module has not been identified.
+
 source "drivers/misc/mediatek/imgsensor/src/Kconfig"

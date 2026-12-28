@@ -177,6 +177,11 @@ imgsensor_sensor_open(struct IMGSENSOR_SENSOR *psensor)
 
 	IMGSENSOR_FUNCTION_ENTRY();
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (psensor_inst->sensor_idx != IMGSENSOR_SENSOR_IDX_SUB ||
+	    !psensor_func || !psensor_func->SensorOpen)
+		return -EIO;
+#endif
 	if (psensor_func &&
 	    psensor_func->SensorOpen &&
 	    psensor_inst) {
@@ -425,10 +430,17 @@ imgsensor_sensor_close(struct IMGSENSOR_SENSOR *psensor)
 			PK_DBG(" [%s]error : %d\n", __func__, ret);
 		} else {
 			psensor_inst->state = IMGSENSOR_STATE_CLOSE;
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+			ret = imgsensor_hw_power(&pgimgsensor->hw,
+			    psensor,
+			    psensor_inst->psensor_name,
+			    IMGSENSOR_HW_POWER_STATUS_OFF);
+#else
 			imgsensor_hw_power(&pgimgsensor->hw,
 			    psensor,
 			    psensor_inst->psensor_name,
 			    IMGSENSOR_HW_POWER_STATUS_OFF);
+#endif
 		}
 
 		imgsensor_mutex_unlock(psensor_inst);
@@ -456,6 +468,10 @@ static inline int imgsensor_check_is_alive(struct IMGSENSOR_SENSOR *psensor)
 				psensor_inst->psensor_name,
 				IMGSENSOR_HW_POWER_STATUS_ON);
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (err != IMGSENSOR_RETURN_SUCCESS)
+		return -EIO;
+#endif
 	if (err == IMGSENSOR_RETURN_SUCCESS)
 		imgsensor_sensor_feature_control(
 			psensor,
@@ -474,10 +490,17 @@ static inline int imgsensor_check_is_alive(struct IMGSENSOR_SENSOR *psensor)
 	if (err != ERROR_NONE)
 		pr_info("ERROR: No imgsensor alive\n");
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (imgsensor_hw_power(&pgimgsensor->hw, psensor,
+			       psensor_inst->psensor_name,
+			       IMGSENSOR_HW_POWER_STATUS_OFF))
+		return -EIO;
+#else
 	imgsensor_hw_power(&pgimgsensor->hw,
 	    psensor,
 	    psensor_inst->psensor_name,
 	    IMGSENSOR_HW_POWER_STATUS_OFF);
+#endif
 
 	IMGSENSOR_PROFILE(&psensor_inst->profile_time, "CheckIsAlive");
 
@@ -494,6 +517,20 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 
 	struct IMGSENSOR_SENSOR_INST    *psensor_inst = &psensor->inst;
 	struct IMGSENSOR_INIT_FUNC_LIST *pSensorList  = kdSensorList;
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	/* One fixed entry. Keep the local index independent of the HAL. */
+	static const int orderedSearchList[] = { 0 };
+	unsigned int i;
+
+	if (psensor_inst->sensor_idx != IMGSENSOR_SENSOR_IDX_SUB ||
+	    pSensorList[0].init != GC5035MIPI_RAW_SensorInit ||
+	    pSensorList[0].id != JD_P10_GC5035SUB_ID ||
+	    strcmp((char *)pSensorList[0].name, JD_P10_GC5035SUB_NAME) ||
+	    pSensorList[1].init)
+		return -EIO;
+	if (psensor_inst->state == IMGSENSOR_STATE_OPEN)
+		return -EBUSY;
+#else
 #define TOSTRING(value)           #value
 #define STRINGIZE(stringizedName) TOSTRING(stringizedName)
 
@@ -505,6 +542,7 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 	unsigned int i = 0;
 	unsigned int j = 0;
 	char *driver_name = NULL;
+#endif
 
 	imgsensor_mutex_init(psensor_inst);
 	imgsensor_i2c_init(&psensor_inst->i2c_cfg,
@@ -512,6 +550,7 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 	(unsigned int)psensor_inst->sensor_idx].i2c_dev);
 	imgsensor_i2c_filter_msg(&psensor_inst->i2c_cfg, true);
 
+#ifndef CONFIG_JD_P10_CAMERA_GC5035SUB
 	if (get_search_list) {
 		psensor_list = psensor_list_config =
 		    kmalloc(strlen(sensor_configs)-1, GFP_KERNEL);
@@ -549,6 +588,7 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 		}
 		kfree(psensor_list);
 	}
+#endif
 
 
 
@@ -575,7 +615,7 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 	 *   orderedSearchList[15]);
 	 */
 
-	for (i = 0; i < MAX_NUM_OF_SUPPORT_SENSOR; i++) {
+	for (i = 0; i < ARRAY_SIZE(orderedSearchList); i++) {
 		/*PK_DBG("orderedSearchList[%d]=%d\n",
 		 *i, orderedSearchList[i]);
 		 */
@@ -618,6 +658,12 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 
 	}
 	imgsensor_i2c_filter_msg(&psensor_inst->i2c_cfg, false);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (ret < 0) {
+		psensor->pfunc = NULL;
+		psensor_inst->psensor_name = NULL;
+	}
+#endif
 
 	return ret;
 }
@@ -1449,6 +1495,11 @@ static inline int adopt_CAMERA_HW_FeatureControl(void *pBuf)
 
 		psensor->inst.sensor_idx = pFeatureCtrl->InvokeCamera;
 		drv_idx = imgsensor_set_driver(psensor);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+		/* Only translate a successful local selection on the wire. */
+		if (drv_idx == 0)
+			drv_idx = JD_P10_GC5035SUB_HAL_INDEX;
+#endif
 		memcpy(pFeaturePara, &drv_idx, FeatureParaLen);
 
 		break;
@@ -2844,7 +2895,20 @@ static int imgsensor_release(struct inode *a_pstInode, struct file *a_pstFile)
 				pgimgsensor->imgsensor_oc_irq_enable(i, false);
 		}
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+		{
+			struct IMGSENSOR_SENSOR *sub =
+				&pgimgsensor->sensor[IMGSENSOR_SENSOR_IDX_SUB];
+
+			if (imgsensor_hw_release_all(&pgimgsensor->hw))
+				pr_err("JD P10 SUB power release incomplete\n");
+			sub->inst.state = IMGSENSOR_STATE_CLOSE;
+			sub->pfunc = NULL;
+			sub->inst.psensor_name = NULL;
+		}
+#else
 		imgsensor_hw_release_all(&pgimgsensor->hw);
+#endif
 #ifdef IMGSENSOR_DFS_CTRL_ENABLE
 		imgsensor_dfs_ctrl(DFS_RELEASE, NULL);
 #endif

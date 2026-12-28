@@ -35,6 +35,11 @@ endef
 
 $(foreach drv,$(subst $\",,$(CONFIG_CUSTOM_KERNEL_IMGSENSOR)),$(eval $(call FILTER_DRV,$(drv))))
 
+# JD P10 reuses the v1 GC5035 implementation, not its generic table row.
+ifeq ($(CONFIG_JD_P10_CAMERA_GC5035SUB),y)
+common_drv += ../common/$(COMMON_VERSION)/gc5035_mipi_raw/
+endif
+
 ifneq ($(common_drv),)
 $(info imgsensor drv by common $(common_drv))
 endif

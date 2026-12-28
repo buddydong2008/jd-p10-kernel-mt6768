@@ -188,6 +188,13 @@ static enum IMGSENSOR_RETURN gpio_set(
 	 */
 
 	mutex_lock(&pinctrl_mutex);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	if (IS_ERR_OR_NULL(pgpio->ppinctrl) || IS_ERR_OR_NULL(ppinctrl_state) ||
+	    pinctrl_select_state(pgpio->ppinctrl, ppinctrl_state)) {
+		mutex_unlock(&pinctrl_mutex);
+		return IMGSENSOR_RETURN_ERROR;
+	}
+#else
 	if (ppinctrl_state == NULL ||
 		IS_ERR(ppinctrl_state) ||
 		pinctrl_select_state(pgpio->ppinctrl, ppinctrl_state))
@@ -195,6 +202,7 @@ static enum IMGSENSOR_RETURN gpio_set(
 		    "%s : pinctrl err, PinIdx %d, Val %d\n",
 		    __func__,
 		    pin, pin_state);
+#endif
 
 	mutex_unlock(&pinctrl_mutex);
 

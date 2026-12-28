@@ -1730,6 +1730,9 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 				gc5035_otp_identify();
 				cam_pr_debug("i2c write id: 0x%x, sensor id: 0x%x\n",
 					imgsensor.i2c_write_id, *sensor_id);
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+				*sensor_id = JD_P10_GC5035SUB_ID;
+#endif
 				return ERROR_NONE;
 			}
 			cam_pr_debug("Read sensor id fail, write id: 0x%x, id: 0x%x\n",

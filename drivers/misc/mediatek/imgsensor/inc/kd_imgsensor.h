@@ -340,6 +340,12 @@
 #define GC5035_OFILM_SENSOR_ID                        0x5035
 #define GC5035_QTECH_SENSOR_ID                        0x5036
 #define GC5035_SENSOR_ID                        0x5035
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+/* Vendor list identity. The physical chip still answers GC5035_SENSOR_ID. */
+#define JD_P10_GC5035SUB_ID        0x5036
+#define JD_P10_GC5035SUB_NAME      "gc5035sub_mipi_raw"
+#define JD_P10_GC5035SUB_HAL_INDEX 2
+#endif
 #define GC2375_SENSOR_ID                        0x2375
 #define GC2375H_SENSOR_ID                       0x2375
 #define GC2375SUB_SENSOR_ID                     0x2376
