@@ -54,3 +54,13 @@ config JD_P10_FG_PROFILES
 	  Require explicit row and column counts and equal active lengths
 	  for the shared interpolation loop. Retain the built-in rows and
 	  counts if validation fails. Keep disabled on other boards.
+
+config JD_P10_FG_TABLE_RDC
+	bool "JD P10 GM30 charge resistance slots"
+	depends on JD_P10_FG_PROFILES
+	default n
+	help
+	  For the JD P10 three-column battery profile, copy each row's
+	  resistance into the empty charge slots used by the vendor daemon.
+	  Requires six full curves for battery zero. Leave this off for
+	  other boards or battery models.

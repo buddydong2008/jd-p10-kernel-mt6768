@@ -1181,6 +1181,48 @@ static void jd_p10_fg_load(int t, const struct jd_p10_fg_curve *curve)
 			be32_to_cpu(row[3]) : p->resistance;
 	}
 }
+
+#ifdef CONFIG_JD_P10_FG_TABLE_RDC
+/* GM30 reads one of five slots. Keep resistance2 for kernel recovery. */
+static void jd_p10_fg_charge_r(const struct jd_p10_fg_curve *curves)
+{
+	struct fuel_gauge_table_custom_data *data = &fg_table_cust_data;
+	int i, j, slot;
+
+	if (gm.battery_id || data->active_table_number != 6)
+		return;
+
+	/* Never mix synthesized values with an explicit charge model. */
+	for (i = 0; i < data->active_table_number; i++) {
+		const struct fuel_gauge_table *t = &data->fg_profile[i];
+
+		if (curves[i].cols != 3 ||
+		    curves[i].rows != ARRAY_SIZE(t->fg_profile))
+			return;
+		for (j = 0; j < t->size; j++) {
+			const struct FUELGAUGE_PROFILE_STRUCT *p =
+				&t->fg_profile[j];
+
+			if (!p->resistance || p->resistance != p->resistance2)
+				return;
+			for (slot = 0; slot < MAX_CHARGE_RDC; slot++)
+				if (p->charge_r.rdc[slot])
+					return;
+		}
+	}
+
+	for (i = 0; i < data->active_table_number; i++) {
+		struct fuel_gauge_table *t = &data->fg_profile[i];
+
+		for (j = 0; j < t->size; j++) {
+			struct FUELGAUGE_PROFILE_STRUCT *p = &t->fg_profile[j];
+
+			for (slot = 0; slot < MAX_CHARGE_RDC; slot++)
+				p->charge_r.rdc[slot] = p->resistance;
+		}
+	}
+}
+#endif
 #else
 static void fg_custom_parse_table(const struct device_node *np,
 		const char *node_srting,
@@ -1848,6 +1890,9 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 	if (!curve_err) {
 		for (i = 0; i < active_table; i++)
 			jd_p10_fg_load(i, &curves[i]);
+#ifdef CONFIG_JD_P10_FG_TABLE_RDC
+		jd_p10_fg_charge_r(curves);
+#endif
 	}
 #else
 	for (i = 0; i < fg_table_cust_data.active_table_number; i++) {
