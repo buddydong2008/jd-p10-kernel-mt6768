@@ -54,9 +54,60 @@ struct REGULATOR_CTRL regulator_control[REGULATOR_TYPE_MAX_NUM] = {
 
 static struct REGULATOR reg_instance;
 
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+/* The regulator chain is blocking. Its callback must not take oc_mutex,
+ * which is held while unregistering and waiting for callbacks to finish.
+ */
+static DEFINE_MUTEX(jd_p10_owner_lock);
+static struct pid *jd_p10_owner;
+
+static void jd_p10_set_owner(struct pid *next)
+{
+	struct pid *old;
+
+	/* Transfer the caller's reference and retire the previous session. */
+	mutex_lock(&jd_p10_owner_lock);
+	old = jd_p10_owner;
+	jd_p10_owner = next;
+	reg_instance.pid = next ? pid_nr(next) : -1;
+	mutex_unlock(&jd_p10_owner_lock);
+	if (old)
+		put_pid(old);
+}
+
+static struct pid *jd_p10_get_owner(void)
+{
+	struct pid *owner;
+
+	mutex_lock(&jd_p10_owner_lock);
+	owner = get_pid(jd_p10_owner);
+	mutex_unlock(&jd_p10_owner_lock);
+	return owner;
+}
+#endif
+
 static int regulator_oc_notify(
 	struct notifier_block *nb, unsigned long event, void *data)
 {
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+	struct reg_oc_debug_t *entry = container_of(nb, struct reg_oc_debug_t, nb);
+	struct pid *owner;
+
+	if (event != REGULATOR_EVENT_OVER_CURRENT)
+		return NOTIFY_OK;
+
+	owner = jd_p10_get_owner();
+	pr_info("Imgsensor OC notify regulator: %s OC pid %ld\n",
+		entry->name, owner ? (long)pid_nr(owner) : -1L);
+	gimgsensor.status.oc = 1;
+	aee_kernel_warning("Imgsensor OC", "Over current");
+	if (owner) {
+		/* Preserve the original receiver across exit and numeric PID reuse. */
+		kill_pid(owner, SIGKILL, 1);
+		put_pid(owner);
+	}
+	return NOTIFY_OK;
+#else
 		struct reg_oc_debug_t *reg_oc_dbg =
 			container_of(nb, struct reg_oc_debug_t, nb);
 
@@ -76,6 +127,7 @@ static int regulator_oc_notify(
 				PIDTYPE_PID));
 		}
 		return NOTIFY_OK;
+#endif
 }
 
 #define OC_MODULE "camera"
@@ -87,6 +139,7 @@ enum IMGSENSOR_RETURN imgsensor_oc_interrupt(
 	enum IMGSENSOR_RETURN result = IMGSENSOR_RETURN_SUCCESS;
 	struct reg_oc_debug_t *entry;
 	struct regulator *rail;
+	struct pid *owner;
 	int i;
 
 	if (sensor_idx != IMGSENSOR_SENSOR_IDX_SUB)
@@ -119,11 +172,16 @@ enum IMGSENSOR_RETURN imgsensor_oc_interrupt(
 			}
 			Is_Notify_call[sensor_idx][i] = true;
 		}
-		reg_instance.pid = current->tgid;
+		owner = get_task_pid(current, PIDTYPE_TGID);
+		if (!owner) {
+			result = IMGSENSOR_RETURN_ERROR;
+			goto detach;
+		}
+		jd_p10_set_owner(owner);
 		goto out;
 	}
 detach:
-	reg_instance.pid = -1;
+	jd_p10_set_owner(NULL);
 	for (i = REGULATOR_TYPE_MAX_NUM - 1; i >= 0; i--) {
 		if (!Is_Notify_call[sensor_idx][i])
 			continue;
