@@ -1,0 +1,32 @@
+diff --git a/drivers/power/supply/mediatek/battery/mtk_battery_core.c b/drivers/power/supply/mediatek/battery/mtk_battery_core.c
+index db9c450d831de26856eb42ef61e0f88e42126eef..0f4c56e3ef28ef37fe4295a54b003f7842bdba93 100644
+--- a/drivers/power/supply/mediatek/battery/mtk_battery_core.c
++++ b/drivers/power/supply/mediatek/battery/mtk_battery_core.c
+@@ -617,0 +618,3 @@
++#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
++	of_node_put(batterty_node);
++#endif
+@@ -624,0 +628,3 @@
++#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
++	put_device(&battery_dev->dev);
++#endif
+@@ -637,0 +644,4 @@
++#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
++	if (channel)
++		iio_channel_release(channel);
++#endif
+diff --git a/drivers/power/supply/mediatek/battery/Kconfig b/drivers/power/supply/mediatek/battery/Kconfig
+index a0ea2a9d5fcc3a1bad4051a01449be789e3bea81..6579cb3a0d8ea7f9f366f234dd426732fc0f569b 100644
+--- a/drivers/power/supply/mediatek/battery/Kconfig
++++ b/drivers/power/supply/mediatek/battery/Kconfig
+@@ -100,0 +101,10 @@
++
++config JD_P10_FG_SELECTOR_REFS
++	bool "JD P10: release battery profile lookup references"
++	depends on MACH_MT6768 && MTK_GAUGE_VERSION = 30
++	depends on (JD_P10_USB_CHRDET || TCPC_HUSB311) && CHARGER_SGM415XX
++	default n
++	help
++	  Balance the node, platform device and IIO channel acquired while
++	  checking the JD P10 battery profile. Leave channel selection,
++	  sample conversion and the treatment of read status unchanged.
