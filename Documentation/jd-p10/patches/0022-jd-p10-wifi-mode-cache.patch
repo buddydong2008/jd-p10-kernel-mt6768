@@ -1,0 +1,67 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index ddae76ac5221ea4aa898ff5a5a250f022aa748e8..58bbfaac6cc19d64d945b7f8db19ee368a31aad9 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -369,0 +370,9 @@
++config JD_P10_WIFI_ROLE_CACHE
++	bool "JD P10: invalidate WMT mode before interface changes"
++	depends on JD_P10_WIFI_ROLE_PUBLISH
++	default n
++	help
++	  Invalidate the cached Android Wi-Fi mode when a request may
++	  remove its interfaces. A failed transition must not bypass
++	  the mode handler when the old service mode is requested again.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c b/drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c
+index fb1e8bd15484a35b96f06702e16071f0aca09443..98a7856117c1531e40fbe1cebb925621894dc11f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c
++++ b/drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c
+@@ -414,0 +415,4 @@
++#if defined(CONFIG_JD_P10_WIFI_ROLE_CACHE) && \
++	defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && defined(CONFIG_MACH_MT6768)
++#define JD_P10_WMT_ROLE_CACHE
++#endif
+@@ -422,0 +427,3 @@
++#ifdef JD_P10_WMT_ROLE_CACHE
++	int32_t jd_role_result;
++#endif
+@@ -611,0 +619,7 @@
++#ifdef JD_P10_WMT_ROLE_CACHE
++				wlan_mode = WLAN_MODE_HALT;
++				jd_role_result = pf_set_p2p_mode(netdev, p2pmode);
++				if (jd_role_result == -EBUSY)
++					goto done;
++				if (jd_role_result != 0) {
++#else
+@@ -612,0 +627,1 @@
++#endif
+@@ -634,0 +650,4 @@
++#ifdef JD_P10_WMT_ROLE_CACHE
++				/* The old netdev can disappear even on failure. */
++				wlan_mode = WLAN_MODE_HALT;
++#endif
+@@ -640,0 +660,4 @@
++#ifdef JD_P10_WMT_ROLE_CACHE
++			/* Includes transition from a previously cached dual mode. */
++			wlan_mode = WLAN_MODE_HALT;
++#endif
+@@ -786,0 +810,1 @@
++#undef JD_P10_WMT_ROLE_CACHE
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+index 398f25beb6a60e731614e27ece02ea603aa408f1..5b795204c545a8585bd8e8220e62b17494c28b5b 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+@@ -3931,0 +3932,4 @@
++#ifdef CONFIG_JD_P10_WIFI_ROLE_CACHE
++		if (!jd_p10_p2p_idle(prGlueInfo))
++			return -EBUSY;
++#else
+@@ -3933,0 +3938,1 @@
++#endif
+@@ -3958,0 +3964,6 @@
++#if defined(JD_P10_CHECK_P2P_PUBLISH) && defined(CONFIG_JD_P10_WIFI_ROLE_CACHE)
++	/* Do not pair an unfinished explicit disable with another teardown. */
++	if (!rSetP2P.u4Enable && !kalIsResetting() &&
++	    !jd_p10_p2p_idle(prGlueInfo))
++		return -EBUSY;
++#endif
