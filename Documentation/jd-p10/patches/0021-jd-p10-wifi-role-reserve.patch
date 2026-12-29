@@ -1,0 +1,71 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index 56b56decf47cb1e38d7ff774967789820df582dc..ddae76ac5221ea4aa898ff5a5a250f022aa748e8 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -360,0 +361,9 @@
++config JD_P10_WIFI_ROLE_RESERVE
++	bool "JD P10: reserve the second Wi-Fi interface before role setup"
++	depends on JD_P10_WIFI_ROLE_PUBLISH
++	default n
++	help
++	  In unified dual mode, check both wireless interfaces and allocate
++	  both network devices before starting either role. Release only
++	  unused allocations if the pair cannot be prepared.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
+index 7773bd96f05749efb463c95565800ff321adcfbb..036f00739ca0b9fa3a1b4bc1a2c4698b6a17520b 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
+@@ -1332,0 +1333,6 @@
++#if defined(CONFIG_JD_P10_WIFI_ROLE_RESERVE) && \
++	defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && defined(CONFIG_MACH_MT6768) && \
++	CFG_ENABLE_UNIFY_WIPHY && CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT && \
++	(KAL_P2P_NUM == 2) && KERNEL_VERSION(3, 17, 0) <= CFG80211_VERSION_CODE
++#define JD_P10_RESERVE_PAIR
++#endif
+@@ -1343,0 +1350,3 @@
++#ifdef JD_P10_RESERVE_PAIR
++	struct net_device *jd_next = NULL;
++#endif
+@@ -1360,0 +1370,5 @@
++#ifdef JD_P10_RESERVE_PAIR
++		/* A reused second wireless device is valid even if creation skipped. */
++		if (!gprP2pRoleWdev[1])
++			return FALSE;
++#endif
+@@ -1388,0 +1403,4 @@
++#ifdef JD_P10_RESERVE_PAIR
++			if (jd_next)
++				free_netdev(jd_next);
++#endif
+@@ -1401,0 +1420,7 @@
++#ifdef JD_P10_RESERVE_PAIR
++		if (jd_next) {
++			prP2pDev = jd_next;
++			jd_next = NULL;
++			goto jd_p10_have_device;
++		}
++#endif
+@@ -1416,0 +1442,15 @@
++#ifdef JD_P10_RESERVE_PAIR
++		if (ucRegisterNum == 2 && !i) {
++			const char *name = ucApMode == RUNNING_P2P_AP_MODE ?
++				prDevName2 : prDevName;
++
++			jd_next = alloc_netdev_mq(sizeof(struct NETDEV_PRIVATE_GLUE_INFO),
++						  name, NET_NAME_PREDICTABLE,
++						  ether_setup, CFG_MAX_TXQ_NUM);
++			if (!jd_next) {
++				free_netdev(prP2pDev);
++				return FALSE;
++			}
++		}
++jd_p10_have_device:
++#endif
+@@ -1431,0 +1472,4 @@
++#ifdef JD_P10_RESERVE_PAIR
++			if (jd_next)
++				free_netdev(jd_next);
++#endif
+@@ -1462,0 +1507,1 @@
++#undef JD_P10_RESERVE_PAIR
