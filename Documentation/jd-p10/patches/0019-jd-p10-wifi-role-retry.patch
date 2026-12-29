@@ -1,0 +1,51 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index aa1c410202e5ad09ece0fd398da22ac70d0afc57..7413b2ee13f45bf1d02d3be02dc699f2bd37dd15 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -341,0 +342,10 @@
++config JD_P10_WIFI_ROLE_RETRY
++	bool "JD P10: reject a Wi-Fi role change during unfinished teardown"
++	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
++	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
++	default n
++	help
++	  Keep ownership of the previous role until gen4m finishes its
++	  removal. Report a failed transition to WMT so the same command
++	  can be retried. This option does not schedule another request.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+index 4a283aef9951ee22a15f3507663ca06647d72a60..790af7603c2ca3e0a37f77c23b659b51e0b6fcda 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+@@ -3819,0 +3820,19 @@
++#if defined(CONFIG_JD_P10_WIFI_ROLE_RETRY) && \
++	defined(CONFIG_MACH_MT6768) && CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT
++#define JD_P10_CHECK_P2P_IDLE
++static u_int8_t jd_p10_p2p_idle(struct GLUE_INFO *glue)
++{
++	struct ADAPTER *adapter = glue->prAdapter;
++	u_int8_t idle;
++
++	GLUE_SPIN_LOCK_DECLARATION();
++
++	GLUE_ACQUIRE_SPIN_LOCK(glue, SPIN_LOCK_NET_DEV);
++	idle = !adapter->fgIsP2PRegistered &&
++		adapter->rP2PRegState == ENUM_P2P_REG_STATE_UNREGISTERED &&
++		adapter->rP2PNetRegState == ENUM_NET_REG_STATE_UNREGISTERED;
++	GLUE_RELEASE_SPIN_LOCK(glue, SPIN_LOCK_NET_DEV);
++	return idle;
++}
++#endif
++
+@@ -3838,0 +3858,1 @@
++#ifndef JD_P10_CHECK_P2P_IDLE
+@@ -3839,0 +3860,1 @@
++#endif
+@@ -3896,0 +3918,5 @@
++#ifdef JD_P10_CHECK_P2P_IDLE
++		/* A skipped or timed-out request need not have released the role. */
++		if (!jd_p10_p2p_idle(prGlueInfo))
++			return -1;
++#endif
+@@ -3927,0 +3954,1 @@
++#undef JD_P10_CHECK_P2P_IDLE
