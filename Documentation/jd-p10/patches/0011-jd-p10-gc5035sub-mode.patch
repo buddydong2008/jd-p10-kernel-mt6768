@@ -1,0 +1,64 @@
+diff --git a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+index 26a571806f21db72418363b93af3714428de302c..b4393646dc64ad64f83bdf49a44215ce5dfdf35d 100644
+--- a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
++++ b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+@@ -187,0 +188,4 @@
++#ifdef CONFIG_JD_P10_GC5035SUB_MODE
++#include <linux/errno.h>
++#define JD_SUB_CHECK_MODE
++#endif
+@@ -193,0 +198,3 @@
++#ifdef JD_SUB_CHECK_MODE
++	JD_SUB_MODE,
++#endif
+@@ -2705,0 +2713,29 @@
++#ifdef JD_SUB_CHECK_MODE
++static struct SENSOR_FUNCTION_STRUCT sensor_func;
++
++static kal_uint32 jd_sub_control(enum MSDK_SCENARIO_ID_ENUM scenario,
++		MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *window,
++		MSDK_SENSOR_CONFIG_STRUCT *config)
++{
++	struct imgsensor_struct saved;
++	kal_uint32 rc;
++
++	/* The framework holds its sensor mutex throughout this callback. */
++	spin_lock(&imgsensor_drv_lock);
++	saved = imgsensor;
++	spin_unlock(&imgsensor_drv_lock);
++
++	jd_sub_begin(JD_SUB_MODE);
++	rc = control(scenario, window, config);
++	if (jd_sub_end())
++		return rc;
++
++	/* Only software state is restored. Reissue the entire mode. */
++	spin_lock(&imgsensor_drv_lock);
++	imgsensor = saved;
++	sensor_func.ScenarioId = saved.current_scenario_id;
++	spin_unlock(&imgsensor_drv_lock);
++	return (kal_uint32)-EIO;
++}
++#endif
++
+@@ -2710,0 +2747,3 @@
++#ifdef JD_SUB_CHECK_MODE
++	jd_sub_control,
++#else
+@@ -2711,0 +2751 @@
++#endif
+diff --git a/drivers/misc/mediatek/imgsensor/Kconfig b/drivers/misc/mediatek/imgsensor/Kconfig
+index e29a2167540a0fe36e2ea7d82946c6678eed0b3a..9161fb7720af81036cf7c190a3e7c6a874518ecb 100644
+--- a/drivers/misc/mediatek/imgsensor/Kconfig
++++ b/drivers/misc/mediatek/imgsensor/Kconfig
+@@ -59,0 +60,10 @@
++config JD_P10_GC5035SUB_MODE
++	bool "Report JD P10 GC5035SUB mode programming errors"
++	depends on JD_P10_GC5035SUB_SETUP
++	default n
++	help
++	  Stop further mode writes after the first failure. Return a
++	  negative error to HalSensor and restore pre-control bookkeeping.
++	  Hardware may be partially programmed. Requires full reconfigure.
++	  Does not cover separate stream, gain or exposure requests.
++
