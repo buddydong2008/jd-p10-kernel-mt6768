@@ -1,0 +1,64 @@
+diff --git a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+index b4393646dc64ad64f83bdf49a44215ce5dfdf35d..8272d7d7617075e7c0f9df23992fa6f2286fcd67 100644
+--- a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
++++ b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+@@ -190,0 +191,3 @@
++#ifdef CONFIG_JD_P10_GC5035SUB_STREAM
++#define JD_SUB_CHECK_STREAM
++#endif
+@@ -199,0 +203,3 @@
++#ifdef JD_SUB_CHECK_STREAM
++	JD_SUB_STREAM,
++#endif
+@@ -2741,0 +2748,31 @@
++#ifdef JD_SUB_CHECK_STREAM
++static kal_uint32 jd_sub_feature(MSDK_SENSOR_FEATURE_ENUM id,
++		UINT8 *data, UINT32 *len)
++{
++	struct imgsensor_struct saved;
++	kal_uint32 ratio, rc;
++
++	if (id != SENSOR_FEATURE_SET_STREAMING_SUSPEND &&
++	    id != SENSOR_FEATURE_SET_STREAMING_RESUME)
++		return feature_control(id, data, len);
++
++	/* One legacy SUB under the sensor mutex. Resume may set shutter. */
++	spin_lock(&imgsensor_drv_lock);
++	saved = imgsensor;
++	ratio = Dgain_ratio;
++	spin_unlock(&imgsensor_drv_lock);
++
++	jd_sub_begin(JD_SUB_STREAM);
++	rc = feature_control(id, data, len);
++	if (jd_sub_end())
++		return rc;
++
++	/* No I/O on unwind. Sensor state needs independent verification. */
++	spin_lock(&imgsensor_drv_lock);
++	imgsensor = saved;
++	Dgain_ratio = ratio;
++	spin_unlock(&imgsensor_drv_lock);
++	return (kal_uint32)-EIO;
++}
++#endif
++
+@@ -2745,0 +2783,3 @@
++#ifdef JD_SUB_CHECK_STREAM
++	jd_sub_feature,
++#else
+@@ -2746,0 +2787 @@
++#endif
+diff --git a/drivers/misc/mediatek/imgsensor/Kconfig b/drivers/misc/mediatek/imgsensor/Kconfig
+index 9161fb7720af81036cf7c190a3e7c6a874518ecb..9576b3b1da3516b91b26525b8d4f5af13ed5ea94 100644
+--- a/drivers/misc/mediatek/imgsensor/Kconfig
++++ b/drivers/misc/mediatek/imgsensor/Kconfig
+@@ -69,0 +70,9 @@
++config JD_P10_GC5035SUB_STREAM
++	bool "Report JD P10 GC5035SUB stream command errors"
++	depends on JD_P10_GC5035SUB_MODE
++	default n
++	help
++	  Report I/O failures in explicit stream stop or resume. Keep the
++	  previous shutter bookkeeping on failure. Does not undo hardware
++	  writes. The stock configure caller ignores these two errors.
++
