@@ -1,0 +1,29 @@
+diff --git a/drivers/misc/mediatek/lens/mtk/main/common/dw9714af/DW9714AF.c b/drivers/misc/mediatek/lens/mtk/main/common/dw9714af/DW9714AF.c
+index 96513ea4180650e236e01adf16cc7ac96df64673..942333c974cc28fb5ca072306e9ffc802aad73b1 100644
+--- a/drivers/misc/mediatek/lens/mtk/main/common/dw9714af/DW9714AF.c
++++ b/drivers/misc/mediatek/lens/mtk/main/common/dw9714af/DW9714AF.c
+@@ -20,0 +21,7 @@
++#if defined(CONFIG_JD_P10_DW9714AF_PACKED) && defined(CONFIG_MACH_MT6768) && \
++	defined(CONFIG_MTK_LENS) && \
++	!defined(CONFIG_MTK_LENS_DW9714AF_SUPPORT) && \
++	!defined(CONFIG_MTK_LENS_DW9714AF_SUPPORT_MODULE)
++/* Build a separate MAIN instance using the MAIN header aliases. */
++#include "../../../sub/common/dw9714af/DW9714AF.c"
++#else
+@@ -361,0 +369 @@
++#endif /* JD P10 packed MAIN transport */
+diff --git a/drivers/misc/mediatek/lens/Kconfig b/drivers/misc/mediatek/lens/Kconfig
+index b2195cb0dc65590d8f7a985612146b28e6d558cc..45c8a482aefeaa2b1abb89e4a3fd4cebfeddd689 100644
+--- a/drivers/misc/mediatek/lens/Kconfig
++++ b/drivers/misc/mediatek/lens/Kconfig
+@@ -12,0 +13,10 @@
++config JD_P10_DW9714AF_PACKED
++	bool "JD P10 DW9714AF two-byte MAIN lens transport"
++	depends on MACH_MT6768 && MTK_LENS = y
++	depends on MTK_LENS_DW9714AF_SUPPORT = n
++	default n
++	help
++	  Use the two-byte lens format observed on the JD P10 stock
++	  kernel. This only changes MAIN when DW9714AF is selected.
++	  Keep off for other modules and unverified boards.
++
