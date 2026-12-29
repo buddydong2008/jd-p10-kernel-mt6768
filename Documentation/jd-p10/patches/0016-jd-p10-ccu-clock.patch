@@ -1,0 +1,92 @@
+diff --git a/drivers/misc/mediatek/ccu/src/1.2/ccu_drv.c b/drivers/misc/mediatek/ccu/src/1.2/ccu_drv.c
+index c3d008e050a045f3fe7eaf89ec838254690d7064..b5d5799d256d0cb714e81acea935c83ce36d13e1 100644
+--- a/drivers/misc/mediatek/ccu/src/1.2/ccu_drv.c
++++ b/drivers/misc/mediatek/ccu/src/1.2/ccu_drv.c
+@@ -589,0 +590,10 @@
++#ifdef CONFIG_MACH_MT6768
++	ret = clk_prepare_enable(ccu_clk_pwr_ctrl[0]);
++	if (!ret) {
++		ret = clk_prepare_enable(ccu_clk_pwr_ctrl[1]);
++		if (ret)
++			clk_disable_unprepare(ccu_clk_pwr_ctrl[0]);
++		else
++			_clk_count++;
++	}
++#else
+@@ -596,0 +607 @@
++#endif
+diff --git a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+index 25f92e2e5a4223ae2ace49c1c5dcfd7a06413fc3..976b1df1804fea0069546c1d9ee864854c1eeb01 100644
+--- a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
++++ b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+@@ -714,0 +715,3 @@
++/* dev_mutex serializes votes. Pause keeps one pair until restart or close. */
++static bool ccu_clock_held;
++static int ccu_finish_powerdown(void);
+@@ -725 +728,7 @@
+-		ccu_clock_enable();
++		ccu_time_gate(false);
++		if (!ccu_clock_held) {
++			ret = ccu_clock_enable();
++			if (ret)
++				return ret;
++			ccu_clock_held = true;
++		}
+@@ -762 +770,0 @@
+-		ccu_time_gate(true);
+@@ -766,0 +775,2 @@
++		else if (ccu_clock_held)
++			ret = ccu_finish_powerdown();
+@@ -768,0 +779,3 @@
++		ccu_time_gate(false);
++		if (!ccu_clock_held)
++			return -ENODEV;
+@@ -785,0 +799,2 @@
++		ccuInfo.IsI2cPoweredOn = 1;
++		ccuInfo.IsCcuPoweredOn = 1;
+@@ -787,0 +803,3 @@
++		ccu_time_gate(false);
++		if (!ccu_clock_held || !ccuInfo.IsCcuPoweredOn)
++			return -ENODEV;
+@@ -805 +822,0 @@
+-		ccu_time_gate(false);
+@@ -816,6 +833,3 @@
+-		/*CCU boot fail, just enable CG*/
+-		if (ccuInfo.IsCcuPoweredOn == 1) {
+-			ccu_time_gate(false);
+-			ccu_clock_disable();
+-			ccuInfo.IsCcuPoweredOn = 0;
+-		}
++		/* No halt request on boot failure. Release the owned resources. */
++		if (ccu_clock_held)
++			ret = ccu_finish_powerdown();
+@@ -832,0 +847,3 @@
++	ccu_time_gate(false);
++	if (ccu_clock_held && !ccuInfo.IsCcuPoweredOn)
++		return ccu_finish_powerdown();
+@@ -857 +874,2 @@
+-	unsigned long flags;
++
++	ccu_time_gate(false);
+@@ -923 +940,0 @@
+-	ccu_time_gate(false);
+@@ -924,0 +942,8 @@
++	return ccu_finish_powerdown();
++}
++
++static int ccu_finish_powerdown(void)
++{
++	unsigned long flags;
++
++	ccu_time_gate(false);
+@@ -926,0 +952 @@
++	ccu_clock_held = false;
+@@ -949,0 +976 @@
++	ccu_time_gate(false);
+@@ -1267,0 +1295,3 @@
++	ccu_time_gate(false);
++	if (!ccu_clock_held || !ccuInfo.IsCcuPoweredOn)
++		return -ENODEV;
+@@ -1359,0 +1390,2 @@
++	/* Both firmware acknowledgements are required before timestamp access. */
++	ccu_time_gate(true);
