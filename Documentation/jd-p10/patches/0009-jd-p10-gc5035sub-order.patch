@@ -1,0 +1,48 @@
+diff --git a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+index 73f60ba88f53cf544c9ab45ee31f7e3d6ad77be4..9bdbc63277b07c7afb6ddbac50f67535f0aa7d5b 100644
+--- a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
++++ b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+@@ -171,0 +172,5 @@
++#if defined(CONFIG_JD_P10_CAMERA_GC5035SUB) && \
++	defined(CONFIG_JD_P10_GC5035SUB_ORDER)
++#define JD_SUB_READ_ORDER
++#endif
++
+@@ -257,0 +263,12 @@
++#ifdef JD_SUB_READ_ORDER
++		/* Each read sets the shared OTP address. Keep their order. */
++		{
++			kal_uint16 count;
++
++			count = gc5035_otp_read_byte(
++				GC5035_OTP_DPC_TOTAL_NUMBER_OFFSET);
++			count += gc5035_otp_read_byte(
++				GC5035_OTP_DPC_ERROR_NUMBER_OFFSET);
++			pDPC->total_num = count;
++		}
++#else
+@@ -262,0 +280 @@
++#endif
+@@ -762,0 +781,6 @@
++#ifdef JD_SUB_READ_ORDER
++	kal_uint32 chip = read_cmos_sensor(0xf0);
++
++	chip = (chip << 8) | read_cmos_sensor(0xf1);
++	return chip;
++#else
+@@ -763,0 +788 @@
++#endif
+diff --git a/drivers/misc/mediatek/imgsensor/Kconfig b/drivers/misc/mediatek/imgsensor/Kconfig
+index 48d24ce827d403bc761cb04926721f833e0a8148..d0f63b0f6269805cae0ef9138929ba443612ae21 100644
+--- a/drivers/misc/mediatek/imgsensor/Kconfig
++++ b/drivers/misc/mediatek/imgsensor/Kconfig
+@@ -40,0 +41,9 @@
++config JD_P10_GC5035SUB_ORDER
++	bool "Order ID and defect count reads for JD P10 GC5035SUB"
++	depends on JD_P10_CAMERA_GC5035SUB
++	default n
++	help
++	  Issue the two ID reads and the two OTP defect count reads
++	  in stock order independent of compiler operand evaluation.
++	  Does not enable a module, set bus speed or change error policy.
++
