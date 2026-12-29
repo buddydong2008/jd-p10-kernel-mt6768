@@ -1,0 +1,19 @@
+diff --git a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+index 976b1df1804fea0069546c1d9ee864854c1eeb01..c782594034fc58e6e109d311685bef65ffb06a8f 100644
+--- a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
++++ b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+@@ -716,0 +717,2 @@
++/* A cold start needs a new image. A warm restart reuses loaded SRAM. */
++static int ccu_load_status = -EAGAIN;
+@@ -734,0 +737 @@
++		ccu_load_status = -EAGAIN;
+@@ -952,0 +956 @@
++	ccu_load_status = -EAGAIN;
+@@ -973 +977 @@
+-	const struct firmware *firmware_p;
++	const struct firmware *firmware_p = NULL;
+@@ -986,0 +991 @@
++	ccu_load_status = ret < 0 ? ret : 0;
+@@ -1297,0 +1303,2 @@
++	if (ccu_load_status)
++		return ccu_load_status;
