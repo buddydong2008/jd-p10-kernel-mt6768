@@ -1,0 +1,42 @@
+diff --git a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+index a9afe3546fb7867f58857e941aac9f11dbbcce24..73f60ba88f53cf544c9ab45ee31f7e3d6ad77be4 100644
+--- a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
++++ b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+@@ -171,0 +172,9 @@
++#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
++#ifdef CONFIG_JD_P10_GC5035SUB_TIMING
++#define JD_SUB_I2C_KHZ 400
++extern int iReadRegI2CTiming(u8 *cmd, u16 n, u8 *data, u16 bytes,
++			     u16 id, u16 timing);
++extern int iWriteRegI2CTiming(u8 *cmd, u16 n, u16 id, u16 timing);
++#endif
++#endif
++
+@@ -176,0 +186,4 @@
++#ifdef JD_SUB_I2C_KHZ
++	iReadRegI2CTiming((u8 *)pu_send_cmd, 1, (u8 *)&get_byte, 1,
++			  imgsensor.i2c_write_id, JD_SUB_I2C_KHZ);
++#else
+@@ -177,0 +191 @@
++#endif
+@@ -185,0 +200,4 @@
++#ifdef JD_SUB_I2C_KHZ
++	iWriteRegI2CTiming((u8 *)pu_send_cmd, 2, imgsensor.i2c_write_id,
++			   JD_SUB_I2C_KHZ);
++#else
+@@ -186,0 +205 @@
++#endif
+diff --git a/drivers/misc/mediatek/imgsensor/Kconfig b/drivers/misc/mediatek/imgsensor/Kconfig
+index 89382f943500b8872cad2a7f59efb917fd500a54..48d24ce827d403bc761cb04926721f833e0a8148 100644
+--- a/drivers/misc/mediatek/imgsensor/Kconfig
++++ b/drivers/misc/mediatek/imgsensor/Kconfig
+@@ -31,0 +32,9 @@
++config JD_P10_GC5035SUB_TIMING
++	bool "Request stock JD P10 GC5035SUB transfer speed"
++	depends on JD_P10_CAMERA_GC5035SUB
++	default n
++	help
++	  Request 400 kHz only for the optional JD P10 sub camera.
++	  Do not change the adapter default or any other client.
++	  Keep off until the installed module is identified.
++
