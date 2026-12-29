@@ -1,0 +1,110 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index 7413b2ee13f45bf1d02d3be02dc699f2bd37dd15..56b56decf47cb1e38d7ff774967789820df582dc 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -351,0 +352,9 @@
++config JD_P10_WIFI_ROLE_PUBLISH
++	bool "JD P10: check Wi-Fi role creation and network registration"
++	depends on JD_P10_WIFI_ROLE_RETRY
++	default n
++	help
++	  Report a failed Android WMT mode change if any interface could
++	  not be published. Refuse a new launch while an incomplete role
++	  still owns private objects. Do not retry or free them here.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+index 790af7603c2ca3e0a37f77c23b659b51e0b6fcda..398f25beb6a60e731614e27ece02ea603aa408f1 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c
+@@ -3822,0 +3823,3 @@
++#ifdef CONFIG_JD_P10_WIFI_ROLE_PUBLISH
++#define JD_P10_CHECK_P2P_PUBLISH
++#endif
+@@ -3826,0 +3830,3 @@
++#ifdef JD_P10_CHECK_P2P_PUBLISH
++	uint32_t slot;
++#endif
+@@ -3833,0 +3840,6 @@
++#ifdef JD_P10_CHECK_P2P_PUBLISH
++	/* A failed dual launch may still own the first private role. */
++	for (slot = 0; idle && slot < KAL_P2P_NUM; slot++)
++		if (glue->prP2PInfo[slot])
++			idle = FALSE;
++#endif
+@@ -3924,0 +3937,5 @@
++#ifdef JD_P10_CHECK_P2P_PUBLISH
++	if (p2pmode.u4Enable && !kalIsResetting() &&
++	    !jd_p10_p2p_idle(prGlueInfo))
++		return -1;
++#endif
+@@ -3946,0 +3964,7 @@
++#ifdef JD_P10_CHECK_P2P_PUBLISH
++	if (rSetP2P.u4Enable && !kalIsResetting()) {
++		if (!prGlueInfo->prAdapter->fgIsP2PRegistered)
++			return -1;
++		return p2pNetRegister(prGlueInfo, FALSE) ? 0 : -1;
++	}
++#else
+@@ -3950,0 +3975,1 @@
++#endif
+@@ -3954,0 +3980,1 @@
++#undef JD_P10_CHECK_P2P_PUBLISH
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
+index 43092a607d6adebc3aaf9b05cd83dca6eb21b3f8..7773bd96f05749efb463c95565800ff321adcfbb 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c
+@@ -897,0 +898,27 @@
++#if defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && \
++	defined(CONFIG_JD_P10_WIFI_ROLE_RETRY) && defined(CONFIG_MACH_MT6768) && \
++	CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT
++#define JD_P10_NET_REGISTRATION
++
++/* Called only under SPIN_LOCK_NET_DEV, before publishing the first role. */
++static u_int8_t jd_p10_roles_present(struct GLUE_INFO *glue)
++{
++	struct ADAPTER *adapter = glue->prAdapter;
++	uint32_t count, i;
++
++	if (!adapter->prP2pInfo)
++		return FALSE;
++	count = adapter->prP2pInfo->u4DeviceNum;
++	if (!count || count > KAL_P2P_NUM)
++		return FALSE;
++	for (i = 0; i < count; i++) {
++		struct GL_P2P_INFO *role = glue->prP2PInfo[i];
++
++		if (!role || !role->prDevHandler ||
++		    role->prDevHandler->reg_state == NETREG_RELEASED)
++			return FALSE;
++	}
++	return TRUE;
++}
++#endif
++
+@@ -906,0 +934,3 @@
++#ifdef JD_P10_NET_REGISTRATION
++	u_int8_t jd_p10_failed = FALSE;
++#endif
+@@ -917,0 +948,6 @@
++#ifdef JD_P10_NET_REGISTRATION
++		if (!fgIsRtnlLockAcquired && !jd_p10_roles_present(prGlueInfo)) {
++			GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
++			return FALSE;
++		}
++#endif
+@@ -922,0 +959,4 @@
++#ifdef JD_P10_NET_REGISTRATION
++	if (!fgDoRegister && !fgIsRtnlLockAcquired)
++		return FALSE;
++#endif
+@@ -962,0 +1003,3 @@
++#ifdef JD_P10_NET_REGISTRATION
++			jd_p10_failed = TRUE;
++#endif
+@@ -985,0 +1029,4 @@
++#ifdef JD_P10_NET_REGISTRATION
++	if (jd_p10_failed && !fgIsRtnlLockAcquired)
++		return FALSE;
++#endif
+@@ -987,0 +1035,1 @@
++#undef JD_P10_NET_REGISTRATION
