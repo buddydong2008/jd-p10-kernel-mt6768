@@ -1,0 +1,59 @@
+diff --git a/drivers/i2c/busses/i2c-mtk.c b/drivers/i2c/busses/i2c-mtk.c
+index 4c66954f2d65f8e8e6d6ee9c9610679fe2cb38c1..8b6f2583d2e917158cd1cb0daa53c5ab92c54eb2 100644
+--- a/drivers/i2c/busses/i2c-mtk.c
++++ b/drivers/i2c/busses/i2c-mtk.c
+@@ -1580,0 +1581,9 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++	/* Only a complete trigger leaves a vote for i2c_ccu_disable(). */
++	if (ret != 1) {
++		mt_i2c_wait_done(i2c, i2c->ccu_offset);
++		mt_i2c_clock_disable(i2c);
++		if (ret >= 0)
++			ret = -EIO;
++	}
++#endif
+diff --git a/drivers/misc/mediatek/ccu/src/1.2/ccu_i2c.c b/drivers/misc/mediatek/ccu/src/1.2/ccu_i2c.c
+index 9ff590bb1740bbf9cf0c5adbea78a221ace6f364..a14031bc0cfaf923ff0917b19811d00505734ab4 100644
+--- a/drivers/misc/mediatek/ccu/src/1.2/ccu_i2c.c
++++ b/drivers/misc/mediatek/ccu/src/1.2/ccu_i2c.c
+@@ -204,0 +205,5 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++		/* A live channel owns the adapter until buffer mode is off. */
++		if (ccu_i2c_enabled && i2c_id != g_ccu_i2c_id)
++			return -EBUSY;
++#endif
+@@ -212,0 +218,6 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++	int ret = ccu_i2c_buf_mode_en(1);
++
++	if (ret < 0)
++		return ret;
++#else
+@@ -216,0 +228 @@
++#endif
+@@ -230,0 +243,4 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++	if (!enable && !ccu_i2c_enabled)
++		return 0;
++#endif
+@@ -236,0 +253,3 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++		return -ENODEV;
++#else
+@@ -237,0 +257 @@
++#endif
+@@ -245,0 +266,4 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++			if (ret < 0)
++				return ret;
++#endif
+diff --git a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+index c782594034fc58e6e109d311685bef65ffb06a8f..1dd264c770c0b2210ace732ca7d3646833c91a66 100644
+--- a/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
++++ b/drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c
+@@ -1467,0 +1468,3 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
++	return ccu_i2c_buf_mode_init(i2c_write_id, transfer_len);
++#else
+@@ -1479,0 +1483 @@
++#endif
