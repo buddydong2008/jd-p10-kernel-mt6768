@@ -1,0 +1,165 @@
+diff --git a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+index 9bdbc63277b07c7afb6ddbac50f67535f0aa7d5b..26a571806f21db72418363b93af3714428de302c 100644
+--- a/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
++++ b/drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c
+@@ -185,0 +186,41 @@
++#if defined(JD_SUB_READ_ORDER) && defined(CONFIG_JD_P10_GC5035SUB_SETUP)
++#define JD_SUB_CHECK_SETUP
++
++/* Single legacy SUB only, serialized by the framework sensor mutex. */
++enum jd_sub_stage {
++	JD_SUB_IDLE,
++	JD_SUB_PAIR,
++	JD_SUB_SETUP,
++};
++static enum jd_sub_stage jd_sub_stage;
++static bool jd_sub_fault;
++static bool jd_sub_valid;
++
++static void jd_sub_forget(void)
++{
++	jd_sub_valid = false;
++	memset(&gc5035_otp_data, 0, sizeof(gc5035_otp_data));
++}
++
++static void jd_sub_begin(enum jd_sub_stage stage)
++{
++	jd_sub_fault = false;
++	jd_sub_stage = stage;
++}
++
++static bool jd_sub_end(void)
++{
++	bool ok = !jd_sub_fault;
++
++	if (jd_sub_stage == JD_SUB_SETUP) {
++		if (ok)
++			jd_sub_valid = true;
++		else
++			jd_sub_forget();
++	}
++	jd_sub_fault = false;
++	jd_sub_stage = JD_SUB_IDLE;
++	return ok;
++}
++#endif
++
+@@ -190,0 +232,22 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (jd_sub_stage != JD_SUB_IDLE) {
++		int ret;
++		u16 id = imgsensor.i2c_write_id;
++
++		/* Complete both ID bytes before rejecting this attempt. */
++		if (jd_sub_fault && jd_sub_stage != JD_SUB_PAIR)
++			return 0;
++#ifdef JD_SUB_I2C_KHZ
++		ret = iReadRegI2CTiming((u8 *)pu_send_cmd, 1,
++			(u8 *)&get_byte, 1, id, JD_SUB_I2C_KHZ);
++#else
++		ret = iReadRegI2C((u8 *)pu_send_cmd, 1,
++			(u8 *)&get_byte, 1, id);
++#endif
++		if (ret) {
++			jd_sub_fault = true;
++			return 0;
++		}
++		return get_byte;
++	}
++#endif
+@@ -204,0 +268,18 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (jd_sub_stage != JD_SUB_IDLE) {
++		int ret;
++		u16 id = imgsensor.i2c_write_id;
++
++		if (jd_sub_fault)
++			return;
++#ifdef JD_SUB_I2C_KHZ
++		ret = iWriteRegI2CTiming((u8 *)pu_send_cmd, 2, id,
++					 JD_SUB_I2C_KHZ);
++#else
++		ret = iWriteRegI2C((u8 *)pu_send_cmd, 2, id);
++#endif
++		if (ret)
++			jd_sub_fault = true;
++		return;
++	}
++#endif
+@@ -744,0 +826,6 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (jd_sub_fault)
++		return;
++	if (!jd_sub_valid)
++		flag = 1;
++#endif
+@@ -758,0 +846,4 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (jd_sub_fault)
++		return;
++#endif
+@@ -780,0 +872,8 @@
++#ifdef JD_SUB_CHECK_SETUP
++	kal_uint32 chip;
++
++	jd_sub_begin(JD_SUB_PAIR);
++	chip = read_cmos_sensor(0xf0);
++	chip = (chip << 8) | read_cmos_sensor(0xf1);
++	return jd_sub_end() ? chip : 0;
++#else
+@@ -787,0 +887 @@
++#endif
+@@ -1773,0 +1874,3 @@
++#ifdef JD_SUB_CHECK_SETUP
++				jd_sub_begin(JD_SUB_SETUP);
++#endif
+@@ -1774,0 +1878,6 @@
++#ifdef JD_SUB_CHECK_SETUP
++				if (!jd_sub_end()) {
++					*sensor_id = ~0U;
++					return ERROR_SENSOR_CONNECT_FAIL;
++				}
++#endif
+@@ -1792,0 +1902,3 @@
++#ifdef JD_SUB_CHECK_SETUP
++		jd_sub_forget();
++#endif
+@@ -1829,0 +1942,4 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (imgsensor_info.sensor_id != sensor_id)
++		jd_sub_forget();
++#endif
+@@ -1833,0 +1950,3 @@
++#ifdef JD_SUB_CHECK_SETUP
++	jd_sub_begin(JD_SUB_SETUP);
++#endif
+@@ -1835,0 +1955,6 @@
++#ifdef JD_SUB_CHECK_SETUP
++	if (!jd_sub_fault)
++		gc5035_otp_function();
++	if (!jd_sub_end())
++		return ERROR_SENSOR_CONNECT_FAIL;
++#else
+@@ -1836,0 +1962 @@
++#endif
+@@ -2418,0 +2545,3 @@
++#ifdef JD_SUB_CHECK_SETUP
++		return get_imgsensor_id(feature_return_para_32);
++#else
+@@ -2420,0 +2550 @@
++#endif
+diff --git a/drivers/misc/mediatek/imgsensor/Kconfig b/drivers/misc/mediatek/imgsensor/Kconfig
+index d0f63b0f6269805cae0ef9138929ba443612ae21..e29a2167540a0fe36e2ea7d82946c6678eed0b3a 100644
+--- a/drivers/misc/mediatek/imgsensor/Kconfig
++++ b/drivers/misc/mediatek/imgsensor/Kconfig
+@@ -49,0 +50,10 @@
++config JD_P10_GC5035SUB_SETUP
++	bool "Propagate JD P10 GC5035SUB identification and setup errors"
++	depends on JD_P10_GC5035SUB_ORDER
++	default n
++	help
++	  Reject failed ID pairs and incomplete OTP or open sequences.
++	  Keep existing ID retries. Invalidate partial calibration and
++	  let the single-SUB framework handle failed selection or open.
++	  This changes stock error behavior. No mode or feature policy.
++
