@@ -1,0 +1,16 @@
+diff --git a/drivers/misc/mediatek/jd_stubs.c b/drivers/misc/mediatek/jd_stubs.c
+index 64a6279a1fe2a9c7374d38c23a7656048275d5f6..4f1d36279af3304a0ebaf956811b49d4f688d628 100644
+--- a/drivers/misc/mediatek/jd_stubs.c
++++ b/drivers/misc/mediatek/jd_stubs.c
+@@ -2,0 +3 @@
++#include "ccu/inc/ccu_inc.h"
+@@ -8 +9,8 @@
+-unsigned long long ccu_get_timestamp(void) { return 0; }
++#ifndef CONFIG_MTK_CCU
++/* The built-in ISP treats a zero tick pair as no CCU time sample. */
++void ccu_get_timestamp(uint32_t *low, uint32_t *high)
++{
++	*low = 0;
++	*high = 0;
++}
++#endif
