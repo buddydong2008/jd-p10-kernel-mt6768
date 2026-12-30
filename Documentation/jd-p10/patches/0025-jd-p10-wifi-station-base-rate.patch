@@ -1,0 +1,27 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index fb0a77f2fb6d4d985e3b7c0a985bf557bc7b3d37..d9a00c0be25bb06ec632f0fc951ec106f657b6ef 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -399,0 +400,10 @@
++config JD_P10_WIFI_STATION_BASE_RATE
++	bool "JD P10: use the gen4m station link rate without a second TX query"
++	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
++	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
++	default n
++	help
++	  Keep the TX rate from the normal station query on the 6768 WMT path.
++	  Skip only the extra current-TX-rate link statistics request here.
++	  Other link statistics remain available. Compare both modes on device.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
+index 97d43e85506da20230a1657ad42e8ab58f7ff869..7ae437da79a154accf79e1e2202ef0f3bd43a718 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c
+@@ -519,0 +520,5 @@
++#if !defined(CONFIG_JD_P10_WIFI_STATION_BASE_RATE) || \
++	!defined(CONFIG_MACH_MT6768) || \
++	!defined(CONFIG_MTK_COMBO_CHIP_CONSYS_6768) || \
++	!defined(CONFIG_JD_P10_WMT_MODULE_EMI) || \
++	!defined(CFG_SUPPORT_CONNINFRA) || (CFG_SUPPORT_CONNINFRA != 0)
+@@ -583,0 +589,1 @@
++#endif /* keep the original TX statistics lookup outside JD P10 WMT */
