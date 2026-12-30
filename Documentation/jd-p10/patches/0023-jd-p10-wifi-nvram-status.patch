@@ -1,0 +1,38 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index 58bbfaac6cc19d64d945b7f8db19ee368a31aad9..07d667e2210575187c3b4bdbb08f87ce1ee18d07 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -378,0 +379,10 @@
++config JD_P10_WIFI_NVRAM_STATUS
++	bool "JD P10: report declined Wi-Fi settings submissions"
++	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
++	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
++	default n
++	help
++	  For the fixed-size settings path, report failure if the driver
++	  could not prepare or submit the command. Do not mark the record
++	  sent on that attempt. This does not retry or wait for firmware.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c
+index 54f258c607ed10d6374d2fc7073f5a725287a14a..d2e5d36b7b1e56d61b088e62fcb723ac4f9b3d28 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c
+@@ -5374,0 +5375,3 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
++		uint32_t u4JdP10SubmitStatus;
++#endif
+@@ -5377,0 +5381,4 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
++		if (!prCmdNvramSettings)
++			return WLAN_STATUS_FAILURE;
++#endif
+@@ -5382,0 +5390,3 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
++		u4JdP10SubmitStatus =
++#endif
+@@ -5392,0 +5403,5 @@
++#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
++		if (u4JdP10SubmitStatus != WLAN_STATUS_PENDING &&
++		    u4JdP10SubmitStatus != WLAN_STATUS_SUCCESS)
++			return u4JdP10SubmitStatus;
++#endif
