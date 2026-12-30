@@ -1,0 +1,29 @@
+diff --git a/drivers/misc/mediatek/connectivity/Kconfig b/drivers/misc/mediatek/connectivity/Kconfig
+index 07d667e2210575187c3b4bdbb08f87ce1ee18d07..fb0a77f2fb6d4d985e3b7c0a985bf557bc7b3d37 100644
+--- a/drivers/misc/mediatek/connectivity/Kconfig
++++ b/drivers/misc/mediatek/connectivity/Kconfig
+@@ -388,0 +389,11 @@
++config JD_P10_WIFI_WAKE_SOURCES
++	bool "JD P10: request gen4m wake sources for the WMT path"
++	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
++	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
++	depends on ANDROID && PM_SLEEP
++	default n
++	help
++	  Use the existing gen4m Android wake sources on the 6768 WMT path.
++	  An explicit CFG_ENABLE_WAKE_LOCK setting still takes precedence.
++	  Rebuild all Wi-Fi objects together and check suspend and cleanup.
++
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/config.h b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/config.h
+index 2c0e7aae4004e4b6a98c3f34601b45e95923772d..5398e66561c0e9f8f292b3562da46a05b00fb000 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/config.h
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/config.h
+@@ -254,0 +255,8 @@
++#if defined(CONFIG_JD_P10_WIFI_WAKE_SOURCES) && defined(CONFIG_MACH_MT6768) && \
++	defined(CONFIG_MTK_COMBO_CHIP_CONSYS_6768) && \
++	defined(CONFIG_JD_P10_WMT_MODULE_EMI) && defined(CONFIG_ANDROID) && \
++	defined(CONFIG_PM_SLEEP) && defined(CFG_SUPPORT_CONNINFRA) && \
++	(CFG_SUPPORT_CONNINFRA == 0) && !defined(CFG_ENABLE_WAKE_LOCK)
++#define CFG_ENABLE_WAKE_LOCK 1
++#endif
++
