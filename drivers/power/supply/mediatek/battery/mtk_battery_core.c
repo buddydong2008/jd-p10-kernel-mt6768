@@ -615,6 +615,9 @@ void fgauge_get_profile_id(void)
 		bm_err("[%s] find battery node success \n", __func__);
 
 	battery_dev = of_find_device_by_node(batterty_node);
+#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
+	of_node_put(batterty_node);
+#endif
 	if (!battery_dev) {
 		bm_err("[%s] of_find_device_by_node fail\n", __func__);
 		return;
@@ -622,6 +625,9 @@ void fgauge_get_profile_id(void)
 		bm_err("[%s] find battery dev success \n", __func__);
 
 	channel = iio_channel_get(&(battery_dev->dev), "batteryID-channel");
+#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
+	put_device(&battery_dev->dev);
+#endif
 	if (IS_ERR(channel)) {
 		ret = PTR_ERR(channel);
 		bm_err("[%s] iio channel not found %d\n",
@@ -635,6 +641,10 @@ void fgauge_get_profile_id(void)
 	else{
 		bm_err("[%s] no channel to processed \n", __func__);
 	}
+#ifdef CONFIG_JD_P10_FG_SELECTOR_REFS
+	if (channel)
+		iio_channel_release(channel);
+#endif
 
 	if (ret <= 0) {
 		bm_err("[%s] iio_read_channel_processed failed\n", __func__);
@@ -1223,6 +1233,109 @@ static void jd_p10_fg_charge_r(const struct jd_p10_fg_curve *curves)
 	}
 }
 #endif
+
+/* Slot zero always comes from the per-temperature scalar. */
+static int jd_p10_fg_endpoints(const struct device_node *np, int active)
+{
+	const char *rkey = "g_FG_charge_PSEUDO100_row";
+	const char *ckey = "g_FG_charge_PSEUDO100_col";
+	const char *key = "g_FG_charge_PSEUDO100";
+	const __be32 *cells;
+	u32 rows, cols, i, j;
+	int bytes;
+
+	if (!of_find_property(np, rkey, NULL) &&
+	    !of_find_property(np, ckey, NULL) &&
+	    !of_find_property(np, key, NULL))
+		return 0;
+
+	if (active < 2 || active > MAX_TABLE ||
+	    of_property_count_u32_elems(np, rkey) != 1 ||
+	    of_property_count_u32_elems(np, ckey) != 1 ||
+	    of_property_read_u32(np, rkey, &rows) ||
+	    of_property_read_u32(np, ckey, &cols) ||
+	    !rows || rows >= MAX_CHARGE_RDC ||
+	    cols < (u32)active || cols > MAX_TABLE)
+		return -EINVAL;
+
+	cells = of_get_property(np, key, &bytes);
+	if (!cells || bytes <= 0 ||
+	    (u32)bytes != rows * cols * sizeof(*cells))
+		return -EINVAL;
+
+	/* Check the complete matrix before changing any charge slot. */
+	for (i = 0; i < rows * cols; i++) {
+		u32 val = be32_to_cpu(cells[i]);
+
+		if (!val || val > 100)
+			return -ERANGE;
+	}
+	for (i = 0; i < cols; i++) {
+		struct fuel_gauge_table *t = &fg_table_cust_data.fg_profile[i];
+
+		for (j = 0; j < rows; j++)
+			t->r_pseudo100.pseudo[j + 1] =
+				be32_to_cpu(cells[i * rows + j]) *
+				UNIT_TRANS_100;
+	}
+	return 0;
+}
+
+#ifdef CONFIG_JD_P10_FG_UI_FULL
+/* Match this board's unmodified legacy endpoints before any update. */
+static void jd_p10_fg_ui_full(const struct device_node *np,
+			      const struct jd_p10_fg_curve *curves)
+{
+	struct fuel_gauge_table_custom_data *data = &fg_table_cust_data;
+	static const int temp[] = { 50, 25, 10, 0, -6, -10 };
+	static const int old[] = { 99, 99, 90, 90, 100, 100 };
+	char key[48];
+	int i, j;
+	u32 val;
+
+	if (gm.battery_id || data->active_table_number != 6 ||
+	    fg_cust_data.pseudo100_en != 1 ||
+	    of_find_property(np, "g_FG_PSEUDO100", NULL) ||
+	    of_find_property(np, "g_FG_charge_PSEUDO100", NULL) ||
+	    of_find_property(np, "g_FG_charge_PSEUDO100_row", NULL) ||
+	    of_find_property(np, "g_FG_charge_PSEUDO100_col", NULL))
+		return;
+
+	for (i = 0; i < MAX_TABLE; i++) {
+		snprintf(key, sizeof(key), "g_FG_PSEUDO100_T%d", i);
+		if (i < 5) {
+			if (of_property_count_u32_elems(np, key) != 1 ||
+			    of_property_read_u32(np, key, &val) || val != 100)
+				return;
+		} else if (of_find_property(np, key, NULL)) {
+			return;
+		}
+	}
+
+	for (i = 0; i < 6; i++) {
+		const struct fuel_gauge_table *t = &data->fg_profile[i];
+
+		snprintf(key, sizeof(key), "battery0_profile_t%d", i);
+		if (of_property_count_u32_elems(np, key) != 101 * 3 ||
+		    curves[i].cols != 3 || curves[i].rows != 100 ||
+		    t->size != 100 || t->temperature != temp[i] ||
+		    t->pseudo100 != old[i] * UNIT_TRANS_100)
+			return;
+		for (j = 0; j < MAX_CHARGE_RDC; j++)
+			if (t->r_pseudo100.pseudo[j] != t->pseudo100)
+				return;
+	}
+
+	/* Keep the scalar and every GM30 charge selection consistent. */
+	for (i = 0; i < 6; i++) {
+		struct fuel_gauge_table *t = &data->fg_profile[i];
+
+		t->pseudo100 = 100 * UNIT_TRANS_100;
+		for (j = 0; j < MAX_CHARGE_RDC; j++)
+			t->r_pseudo100.pseudo[j] = t->pseudo100;
+	}
+}
+#endif
 #else
 static void fg_custom_parse_table(const struct device_node *np,
 		const char *node_srting,
@@ -1294,7 +1407,9 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 	struct device_node *np = dev->dev.of_node;
 	unsigned int val;
 	int bat_id, multi_battery, active_table, i, j, ret;
+#ifndef CONFIG_JD_P10_FG_PROFILES
 	int r_pseudo100_raw = 0, r_pseudo100_col = 0;
+#endif
 	char node_name[128];
 #ifdef CONFIG_JD_P10_FG_PROFILES
 	struct jd_p10_fg_curve curves[MAX_TABLE];
@@ -1839,10 +1954,18 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 			&(fg_table_cust_data.fg_profile[4].temperature), 1);
 	}
 
+#ifndef CONFIG_JD_P10_FG_PROFILES
 	fg_read_dts_val(np, "g_FG_charge_PSEUDO100_row",
 		&(r_pseudo100_raw), 1);
 	fg_read_dts_val(np, "g_FG_charge_PSEUDO100_col",
 		&(r_pseudo100_col), 1);
+	/* Keep the default parser within the non-reserved slots too. */
+	if (r_pseudo100_raw < 0 || r_pseudo100_raw >= MAX_CHARGE_RDC) {
+		bm_err("Ignoring charge PSEUDO100 rows %d\n",
+		       r_pseudo100_raw);
+		r_pseudo100_raw = 0;
+	}
+#endif
 
 	/* init for pseudo100 */
 	for (i = 0; i < MAX_TABLE; i++) {
@@ -1860,6 +1983,13 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 			fg_table_cust_data.fg_profile[i].r_pseudo100.pseudo[4]
 			);
 	}
+#ifdef CONFIG_JD_P10_FG_PROFILES
+	if (!curve_err) {
+		ret = jd_p10_fg_endpoints(np, active_table);
+		if (ret)
+			bm_err("JD P10 using scalar PSEUDO100 (%d)\n", ret);
+	}
+#else
 	/* read dtsi from pseudo100 */
 	for (i = 0; i < MAX_TABLE; i++) {
 		for (j = 0; j < r_pseudo100_raw; j++) {
@@ -1873,6 +2003,7 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 
 	bm_err("g_FG_charge_PSEUDO100_row:%d g_FG_charge_PSEUDO100_col:%d\n",
 		r_pseudo100_raw, r_pseudo100_col);
+#endif
 
 	for (i = 0; i < MAX_TABLE; i++) {
 		bm_err("%6d %6d %6d %6d %6d\n",
@@ -1892,6 +2023,9 @@ void fg_custom_init_from_dts(struct platform_device *dev)
 			jd_p10_fg_load(i, &curves[i]);
 #ifdef CONFIG_JD_P10_FG_TABLE_RDC
 		jd_p10_fg_charge_r(curves);
+#endif
+#ifdef CONFIG_JD_P10_FG_UI_FULL
+		jd_p10_fg_ui_full(np, curves);
 #endif
 	}
 #else

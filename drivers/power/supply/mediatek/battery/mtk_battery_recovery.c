@@ -262,6 +262,12 @@ void fg_update_fg_bat_int2_threshold(void)
 	if (ht_gap < CAR_MIN_GAP)
 		ht_gap = CAR_MIN_GAP;
 
+	/* At zero use the low-charge interval already limited above. */
+	if (!ui_soc) {
+		lt_gap = ht_gap;
+		return;
+	}
+
 	/* calculate ui lt_gap */
 	D_Remain = soc * quse_tb1 / 10000;
 	lt_gap = D_Remain * pdata->diff_soc_setting / ui_soc;
@@ -1439,6 +1445,8 @@ void fg_construct_battery_profile_by_vboot(int _vboot, int table_index)
 			qmax_t_0ma = profile_p[0].mah;
 		} else if (j >= 100) {
 			qmax_t_0ma = profile_p[99].mah;
+			/* Report the sample selected for Qmax. */
+			j = 99;
 		} else {
 			/*qmax_t_0ma = profile_p[j].mah;*/
 			qmax_t_0ma = interpolation(
@@ -1472,6 +1480,8 @@ void fg_construct_battery_profile_by_vboot(int _vboot, int table_index)
 			qmax_t_0ma_tb1 = profile_p[0].mah;
 		} else if (j >= 100) {
 			qmax_t_0ma_tb1 = profile_p[99].mah;
+			/* Report the sample selected for Qmax. */
+			j = 99;
 		} else {
 			/*qmax_t_0ma = profile_p[j].mah;*/
 			qmax_t_0ma_tb1 =

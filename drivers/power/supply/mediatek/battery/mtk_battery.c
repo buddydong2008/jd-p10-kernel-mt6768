@@ -472,7 +472,11 @@ static int bms_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_BATTERY_TYPE:
 		pr_info("gm.battery_id :%d.\n", gm.battery_id);
+#ifdef CONFIG_JD_P10_FG_BATTERY_TEXT
+		val->strval = "";
+#else
 		val->intval = gm.battery_id;
+#endif
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
 		pr_err("mtk_qmax_agin:%d qmax:%d\n", mtk_qmax_aging, qmax);
@@ -579,6 +583,39 @@ void otg_thermal_limit(void)
 	put_device(&primary_charger->dev);
 }
 
+#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
+/* Return a readout only. Never modify the profile or the gauge state. */
+static bool jd_p10_capacity_report(bool counter, int *result)
+{
+	static const int temp[] = { 50, 25, 10, 0, -6, -10 };
+	const struct fuel_gauge_table *p = fg_table_cust_data.fg_profile;
+	unsigned int i;
+	int q, ui = 100;
+
+	if (READ_ONCE(gm.battery_id) ||
+	    READ_ONCE(fg_table_cust_data.active_table_number) != 6)
+		return false;
+
+	for (i = 0; i < ARRAY_SIZE(temp); i++)
+		if (READ_ONCE(p[i].temperature) != temp[i] ||
+		    READ_ONCE(p[i].size) != 100)
+			return false;
+
+	q = READ_ONCE(p[0].q_max);
+	if (q <= 0 || q > INT_MAX / 1000)
+		return false;
+	if (counter) {
+		ui = READ_ONCE(gm.ui_soc);
+		if (ui < 0 || ui > 100)
+			return false;
+	}
+
+	/* The stock counter uses internal UI, not the display override. */
+	*result = q * 10 * ui;
+	return true;
+}
+#endif
+
 static int battery_get_property(struct power_supply *psy,
 	enum power_supply_property psp,
 	union power_supply_propval *val)
@@ -649,7 +686,12 @@ static int battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		b_ischarging = gauge_get_current(&fgcurrent);
+#ifdef CONFIG_JD_P10_FG_CURRENT_NOW
+		/* JD P10 stock battery and this tree's bms are charge-positive. */
+		if (!b_ischarging)
+#else
 		if (b_ischarging == true)
+#endif
 			fgcurrent = 0 - fgcurrent;
 
 		val->intval = fgcurrent * 100;
@@ -658,12 +700,20 @@ static int battery_get_property(struct power_supply *psy,
 		val->intval = battery_get_bat_avg_current() * 100;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
+		if (jd_p10_capacity_report(false, &val->intval))
+			break;
+#endif
 		pr_err("mtk_qmax_agin:%d qmax:%d\n", mtk_qmax_aging, qmax);
 		if (mtk_qmax_aging < 50200)
 			qmax = mtk_qmax_aging * 100;
 		val->intval = qmax;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+#ifdef CONFIG_JD_P10_FG_STOCK_CAPACITY
+		if (jd_p10_capacity_report(true, &val->intval))
+			break;
+#endif
 		val->intval = gm.ui_soc * 5020 * 1000 / 100;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
@@ -711,7 +761,11 @@ static int battery_get_property(struct power_supply *psy,
 		val->intval = gm.battery_id;
 		break;
 	case POWER_SUPPLY_PROP_BATTERY_TYPE:
+#ifdef CONFIG_JD_P10_FG_BATTERY_TEXT
+		val->strval = "";
+#else
 		val->intval = gm.battery_id;
+#endif
 		break;
 	case POWER_SUPPLY_PROP_REVERSE_LIMIT:
 		val->intval = otg_limit;
