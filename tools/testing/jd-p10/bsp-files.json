@@ -1,0 +1,190 @@
+{
+  "format": 1,
+  "columns": [
+    "group",
+    "k342",
+    "bsp",
+    "integrated"
+  ],
+  "k342": "99eea370a83f8548b0a9c0ac33279487be7270dd",
+  "bsp": "47ada9a3d2502b8751c1336b4ddb2b08d9f06986",
+  "applied_tree": "d75f2da53a6885b2b5c4f3bd7c6a1d1b41960282",
+  "steps": [
+    [
+      "gm30",
+      "7621e694a9ffe3a149bacdaa8f1dbc811540b281"
+    ],
+    [
+      "camera",
+      "f9b43d3304914d257c5b76f765c560fad43b2340"
+    ],
+    [
+      "ccu",
+      "9b001da01d10d4e1769ba2595d99bd671b0fcd5e"
+    ],
+    [
+      "wifi",
+      "309c6be4d65682c4dc60ee7b603403328b79f436"
+    ]
+  ],
+  "firmware": {
+    "path": "drivers/input/touchscreen/mediatek/hxchipset_hx83102p/Himax_firmware.bin",
+    "sha256": "2444606e1e3964bcc22a3007fd268b3bb1f13ce3e51b15214cd3e6e219e57d26"
+  },
+  "baseline": {
+    "MACH_MT6768": "y",
+    "MODULES": "y",
+    "MODVERSIONS": "y",
+    "JD_P10_MIR3DA": "y",
+    "JD_P10_STK_ALS_TEST": "y",
+    "JD_P10_USB_CHRDET": "y",
+    "USB_POWER_DELIVERY": "y",
+    "TCPC_HUSB311": "y",
+    "CHARGER_SGM415XX": "y",
+    "JD_P10_NTC10": "y",
+    "JD_P10_CHG_ACTIVE": "y",
+    "JD_P10_P0_SUPPLIES": "y",
+    "USB_CONFIGFS": "y",
+    "USB_CONFIGFS_F_FS": "y",
+    "MTK_COMBO": "y",
+    "MTK_COMBO_CHIP_CONSYS_6768": "y",
+    "MTK_COMBO_WIFI": "y",
+    "JD_P10_WMT_MODULE_EMI": "y",
+    "TOUCHSCREEN_HIMAX_EMBEDDED_FIRMWARE": "y",
+    "JD_P10_HX_FAST_INIT": "y",
+    "JD_P10_HX_CHECKED_RESUME": "y",
+    "SND_SOC_MT6768_MT6358": "y",
+    "MTK_GAUGE_VERSION": "30",
+    "KSU": "n",
+    "KPM": "n",
+    "JD_P10_CHG_DIAG": "n",
+    "JD_P10_HUSB311_ID": "n",
+    "JD_P10_SENSOR_ID": "n"
+  },
+  "features": {
+    "sensor": [
+      "JD_P10_MIR3DA_STOCK_FILTER"
+    ],
+    "audio": [
+      "JD_P10_AW_PAIR"
+    ],
+    "gm30": [
+      "JD_P10_FG_PROFILES",
+      "JD_P10_FG_TABLE_RDC",
+      "JD_P10_FG_UI_FULL",
+      "JD_P10_FG_CURRENT_NOW",
+      "JD_P10_FG_BATTERY_TEXT",
+      "JD_P10_FG_SELECTOR_REFS",
+      "JD_P10_FG_STOCK_CAPACITY"
+    ],
+    "camera": [
+      "JD_P10_CAMERA_RESOURCES",
+      "JD_P10_CAMERA_GC5035SUB",
+      "JD_P10_GC5035SUB_TIMING",
+      "JD_P10_GC5035SUB_ORDER",
+      "JD_P10_GC5035SUB_SETUP",
+      "JD_P10_GC5035SUB_MODE",
+      "JD_P10_GC5035SUB_STREAM"
+    ],
+    "lens": [
+      "JD_P10_DW9714AF_PACKED"
+    ],
+    "ccu": [
+      "MTK_CCU"
+    ],
+    "wifi": [
+      "JD_P10_WIFI_ROLE_RETRY",
+      "JD_P10_WIFI_ROLE_PUBLISH",
+      "JD_P10_WIFI_ROLE_RESERVE",
+      "JD_P10_WIFI_ROLE_CACHE",
+      "JD_P10_WIFI_NVRAM_STATUS",
+      "JD_P10_WIFI_WAKE_SOURCES",
+      "JD_P10_WIFI_STATION_BASE_RATE",
+      "JD_P10_WIFI_RX_INDEX"
+    ]
+  },
+  "files": {
+    "Documentation/jd-p10/patches/0001-jd-p10-fg-charge-endpoints.patch": ["archives", null, "0e3714f2163a0150962f6f734152df0ee27ac259", "0e3714f2163a0150962f6f734152df0ee27ac259"],
+    "Documentation/jd-p10/patches/0002-jd-p10-recovery-interval.patch": ["archives", null, "5d33b332dd21779e0eaca30e7ed7675d590fd2d9", "5d33b332dd21779e0eaca30e7ed7675d590fd2d9"],
+    "Documentation/jd-p10/patches/0003-jd-p10-fg-full.patch": ["archives", null, "0c1e6fa9ca0bd7e51dc1948b024932524bf4b27b", "0c1e6fa9ca0bd7e51dc1948b024932524bf4b27b"],
+    "Documentation/jd-p10/patches/0004-jd-p10-fg-polarity.patch": ["archives", null, "8f1b9fa027a3676ee9b5c7f78cec2be472721c9a", "8f1b9fa027a3676ee9b5c7f78cec2be472721c9a"],
+    "Documentation/jd-p10/patches/0005-jd-p10-fg-battery-text.patch": ["archives", null, "cbe4da7d6cfa86caa2798ad182f7566dd3180d08", "cbe4da7d6cfa86caa2798ad182f7566dd3180d08"],
+    "Documentation/jd-p10/patches/0006-jd-p10-fg-selector-refs.patch": ["archives", null, "cd6fa9034eca2fb2be6f3104701e2e22fd5395ad", "cd6fa9034eca2fb2be6f3104701e2e22fd5395ad"],
+    "Documentation/jd-p10/patches/0007-jd-p10-fg-capacity-report.patch": ["archives", null, "e969c8ef0acb52cd49e8cb32fc382f2a9d7a0780", "e969c8ef0acb52cd49e8cb32fc382f2a9d7a0780"],
+    "Documentation/jd-p10/patches/0008-jd-p10-gc5035sub-timing.patch": ["archives", null, "7d364e7513cfa144c100b0d7dc6138faac360bec", "7d364e7513cfa144c100b0d7dc6138faac360bec"],
+    "Documentation/jd-p10/patches/0009-jd-p10-gc5035sub-order.patch": ["archives", null, "d7657c7d0991b7b439842b831a71f6ab0c401b86", "d7657c7d0991b7b439842b831a71f6ab0c401b86"],
+    "Documentation/jd-p10/patches/0010-jd-p10-gc5035sub-setup.patch": ["archives", null, "93a671c26dd43837cf36f256a2ddd2e5ba63b46b", "93a671c26dd43837cf36f256a2ddd2e5ba63b46b"],
+    "Documentation/jd-p10/patches/0011-jd-p10-gc5035sub-mode.patch": ["archives", null, "88811c8fc0025ad5820ef1cf28cdb698eba9ab20", "88811c8fc0025ad5820ef1cf28cdb698eba9ab20"],
+    "Documentation/jd-p10/patches/0012-jd-p10-gc5035sub-stream.patch": ["archives", null, "dd83f7a86b4760ae9301642e7685074b1f9344c7", "dd83f7a86b4760ae9301642e7685074b1f9344c7"],
+    "Documentation/jd-p10/patches/0013-jd-p10-dw9714af-packed.patch": ["archives", null, "5736be23d4f58a429ff22c77554b9b7f44763e58", "5736be23d4f58a429ff22c77554b9b7f44763e58"],
+    "Documentation/jd-p10/patches/0014-jd-p10-ccu-timestamp.patch": ["archives", null, "dc2342c3abb167b0849fe7575f3344044e886686", "dc2342c3abb167b0849fe7575f3344044e886686"],
+    "Documentation/jd-p10/patches/0015-jd-p10-ccu-probe.patch": ["archives", null, "cb3f785eb35bd1dc144c3d3c852e85bbeb3c7c52", "cb3f785eb35bd1dc144c3d3c852e85bbeb3c7c52"],
+    "Documentation/jd-p10/patches/0016-jd-p10-ccu-clock.patch": ["archives", null, "12ba79f9b80b5c4ca1f37b155cb894faa1442c1c", "12ba79f9b80b5c4ca1f37b155cb894faa1442c1c"],
+    "Documentation/jd-p10/patches/0017-jd-p10-ccu-load.patch": ["archives", null, "c94e50c49e8b8ee90b94bb87c26773a8fec12be6", "c94e50c49e8b8ee90b94bb87c26773a8fec12be6"],
+    "Documentation/jd-p10/patches/0018-jd-p10-ccu-i2c.patch": ["archives", null, "645c979b06fefd85c45fa00d3a5b52db05c5be3e", "645c979b06fefd85c45fa00d3a5b52db05c5be3e"],
+    "Documentation/jd-p10/patches/0019-jd-p10-wifi-role-retry.patch": ["archives", null, "c76fbe507b98347b50b638d88c6fa0ab7dc3ed79", "c76fbe507b98347b50b638d88c6fa0ab7dc3ed79"],
+    "Documentation/jd-p10/patches/0020-jd-p10-wifi-role-publish.patch": ["archives", null, "67155c12ad6ca72d43714337e491d671c9ba5881", "67155c12ad6ca72d43714337e491d671c9ba5881"],
+    "Documentation/jd-p10/patches/0021-jd-p10-wifi-role-reserve.patch": ["archives", null, "2553c2e8bc6d3169eee6dbe79b81c247757f8f4e", "2553c2e8bc6d3169eee6dbe79b81c247757f8f4e"],
+    "Documentation/jd-p10/patches/0022-jd-p10-wifi-mode-cache.patch": ["archives", null, "e3680d5c06a3351d20c90d34578abf6eb8e70297", "e3680d5c06a3351d20c90d34578abf6eb8e70297"],
+    "Documentation/jd-p10/patches/0023-jd-p10-wifi-nvram-status.patch": ["archives", null, "2ee1fbb8a7c716de30f5b081b6e287100f4bc16d", "2ee1fbb8a7c716de30f5b081b6e287100f4bc16d"],
+    "Documentation/jd-p10/patches/0024-jd-p10-wifi-wake-sources.patch": ["archives", null, "b0048dd5052a8d20842fbcb819f7f569c812c0af", "b0048dd5052a8d20842fbcb819f7f569c812c0af"],
+    "Documentation/jd-p10/patches/0025-jd-p10-wifi-station-base-rate.patch": ["archives", null, "a25369328150704cf7acecdd04f3bc6981ce38f3", "a25369328150704cf7acecdd04f3bc6981ce38f3"],
+    "Documentation/jd-p10/patches/0026-jd-p10-wifi-rx-index.patch": ["archives", null, "0c41fe7817b1ccf74f0553f4b0f295107ac69a83", "0c41fe7817b1ccf74f0553f4b0f295107ac69a83"],
+    "drivers/i2c/busses/i2c-mtk.c": ["ccu", "4c66954f2d65f8e8e6d6ee9c9610679fe2cb38c1", "4c66954f2d65f8e8e6d6ee9c9610679fe2cb38c1", "8b6f2583d2e917158cd1cb0daa53c5ab92c54eb2"],
+    "drivers/misc/mediatek/accdet/mt6358/accdet.c": ["bsp-core", "7a9d4805416e9260ad8bf3325b6b0c86ba798e86", "d005850abee9f403d39bac0c6d4567d3635755e6", "d005850abee9f403d39bac0c6d4567d3635755e6"],
+    "drivers/misc/mediatek/ccu/src/1.2/ccu_drv.c": ["ccu", "892f61b839067ef251d7a6f692cc4684219ea9c1", "892f61b839067ef251d7a6f692cc4684219ea9c1", "b5d5799d256d0cb714e81acea935c83ce36d13e1"],
+    "drivers/misc/mediatek/ccu/src/1.2/ccu_i2c.c": ["ccu", "4b539174bf782415b77dbd2c8a44fdeb4134f26a", "4b539174bf782415b77dbd2c8a44fdeb4134f26a", "a14031bc0cfaf923ff0917b19811d00505734ab4"],
+    "drivers/misc/mediatek/ccu/src/mt6768/ccu_hw.c": ["ccu", "0799b29fa05845fc061fae015a973690ed56c255", "0799b29fa05845fc061fae015a973690ed56c255", "1dd264c770c0b2210ace732ca7d3646833c91a66"],
+    "drivers/misc/mediatek/connectivity/Kconfig": ["wifi", "aa1c410202e5ad09ece0fd398da22ac70d0afc57", "aa1c410202e5ad09ece0fd398da22ac70d0afc57", "4d3108445983ebefcf1e273b8705bf0590c279ed"],
+    "drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c": ["wifi", "fb1e8bd15484a35b96f06702e16071f0aca09443", "fb1e8bd15484a35b96f06702e16071f0aca09443", "98a7856117c1531e40fbe1cebb925621894dc11f"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/chips/common/dbg_connac.c": ["wifi", "2b01688a910d56ee787d1bde83d05cef7430f3ea", "2b01688a910d56ee787d1bde83d05cef7430f3ea", "6c4bac29a09e6dc9162d0b39f2367f0399c68056"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c": ["wifi", "54f258c607ed10d6374d2fc7073f5a725287a14a", "54f258c607ed10d6374d2fc7073f5a725287a14a", "1a17f4198ad3b061972353286f29037f6259300e"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/config.h": ["wifi", "2c0e7aae4004e4b6a98c3f34601b45e95923772d", "2c0e7aae4004e4b6a98c3f34601b45e95923772d", "5398e66561c0e9f8f292b3562da46a05b00fb000"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/include/debug.h": ["wifi", "3271f0f53ab50c643b26991c7aadbd81a33470de", "3271f0f53ab50c643b26991c7aadbd81a33470de", "93b8e03d85dea2cef64137cb4b1e28ee18663e47"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c": ["wifi", "97d43e85506da20230a1657ad42e8ab58f7ff869", "97d43e85506da20230a1657ad42e8ab58f7ff869", "7ae437da79a154accf79e1e2202ef0f3bd43a718"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c": ["wifi", "4a283aef9951ee22a15f3507663ca06647d72a60", "4a283aef9951ee22a15f3507663ca06647d72a60", "5b795204c545a8585bd8e8220e62b17494c28b5b"],
+    "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c": ["wifi", "43092a607d6adebc3aaf9b05cd83dca6eb21b3f8", "43092a607d6adebc3aaf9b05cd83dca6eb21b3f8", "036f00739ca0b9fa3a1b4bc1a2c4698b6a17520b"],
+    "drivers/misc/mediatek/imgsensor/Kconfig": ["camera", "bdb1f8021f1c5b57f11417779ae6e9798d59979c", "89382f943500b8872cad2a7f59efb917fd500a54", "9576b3b1da3516b91b26525b8d4f5af13ed5ea94"],
+    "drivers/misc/mediatek/imgsensor/inc/kd_imgsensor.h": ["bsp-core", "21a05516e1a4840317a9e68824899d47905a257c", "c4596e03574102957d9c5c924a9587b5ad391da7", "c4596e03574102957d9c5c924a9587b5ad391da7"],
+    "drivers/misc/mediatek/imgsensor/src/common/v1/gc5035_mipi_raw/gc5035mipi_Sensor.c": ["camera", "4b8e06eab6d3f4f70ac44d3c23afca67655468fc", "a9afe3546fb7867f58857e941aac9f11dbbcce24", "8272d7d7617075e7c0f9df23992fa6f2286fcd67"],
+    "drivers/misc/mediatek/imgsensor/src/common/v1/imgsensor.c": ["bsp-core", "9c914623f66fa69cef3fa0c2091fb8d33a90f0e1", "d2ff5446b3881f63256d83bf9534b1d17c04ddbc", "d2ff5446b3881f63256d83bf9534b1d17c04ddbc"],
+    "drivers/misc/mediatek/imgsensor/src/common/v1/imgsensor_hw.c": ["bsp-core", "5045b6603d279623ccc572883c106520497d88e5", "ab2b9bdc2c2a214a7551a3c9f1e08f227566e498", "ab2b9bdc2c2a214a7551a3c9f1e08f227566e498"],
+    "drivers/misc/mediatek/imgsensor/src/common/v1/imgsensor_hw.h": ["bsp-core", "7154ade0bf3f5b85d4bb598c0a3f710f38a2481e", "900281c3a843e9e5cf2a9ced13c32d94cdad3117", "900281c3a843e9e5cf2a9ced13c32d94cdad3117"],
+    "drivers/misc/mediatek/imgsensor/src/common/v1/imgsensor_sensor_list.c": ["bsp-core", "5c6835cdecc7ef1bcbfb080e86770d85f4e62338", "3b693d320ab391b93799944b95fd39b7ac955847", "3b693d320ab391b93799944b95fd39b7ac955847"],
+    "drivers/misc/mediatek/imgsensor/src/mt6768/Makefile": ["bsp-core", "e427a5005c9142479e727065df4b02b8770aa290", "af87112657a4a07be8334a246304e39333b10605", "af87112657a4a07be8334a246304e39333b10605"],
+    "drivers/misc/mediatek/imgsensor/src/mt6768/camera_hw/gpio/gpio.c": ["bsp-core", "beb8c10a0fbe655ea7d06155e87a7206dcc4a873", "b1f181202d572d60a62e3a1eb193a544a50421f8", "b1f181202d572d60a62e3a1eb193a544a50421f8"],
+    "drivers/misc/mediatek/imgsensor/src/mt6768/camera_hw/imgsensor_cfg_table.c": ["bsp-core", "36b6a2e34ffc0b955e346a43b5f8a4533a7fe774", "cd41b765a8f62542d00a0445eebc4e301d7e1481", "cd41b765a8f62542d00a0445eebc4e301d7e1481"],
+    "drivers/misc/mediatek/imgsensor/src/mt6768/camera_hw/mclk/mclk.c": ["bsp-core", "cbaa4ab323da31110628f761a49c03df60ca724c", "d30dbc2bbce5e74c1979ecdba7b96974e6796159", "d30dbc2bbce5e74c1979ecdba7b96974e6796159"],
+    "drivers/misc/mediatek/imgsensor/src/mt6768/camera_hw/regulator/regulator.c": ["bsp-core", "1d8d4d4a927f7e696b48033e4361a9327cc5791c", "39eb29784f50410c97c425a686783d67fe9d0d2a", "39eb29784f50410c97c425a686783d67fe9d0d2a"],
+    "drivers/misc/mediatek/jd_stubs.c": ["ccu", "64a6279a1fe2a9c7374d38c23a7656048275d5f6", "64a6279a1fe2a9c7374d38c23a7656048275d5f6", "4f1d36279af3304a0ebaf956811b49d4f688d628"],
+    "drivers/misc/mediatek/lens/Kconfig": ["camera", "b2195cb0dc65590d8f7a985612146b28e6d558cc", "b2195cb0dc65590d8f7a985612146b28e6d558cc", "45c8a482aefeaa2b1abb89e4a3fd4cebfeddd689"],
+    "drivers/misc/mediatek/lens/mtk/main/common/dw9714af/DW9714AF.c": ["camera", "96513ea4180650e236e01adf16cc7ac96df64673", "96513ea4180650e236e01adf16cc7ac96df64673", "942333c974cc28fb5ca072306e9ffc802aad73b1"],
+    "drivers/misc/mediatek/sensors-1.0/Kconfig": ["bsp-core", "e8fc7eff5a18bb471a1249a166e6d48dd00f7703", "502be4ed8bb1c3f595071f121d706afcda259c16", "502be4ed8bb1c3f595071f121d706afcda259c16"],
+    "drivers/misc/mediatek/sensors-1.0/accelerometer/jd_p10_mir3da.c": ["bsp-core", "bc34c537b5ccfe5f350ef3bbba3b8024f6ff283c", "6d43d6bb000a68c75930f42545be78ee8d70d4c6", "6d43d6bb000a68c75930f42545be78ee8d70d4c6"],
+    "drivers/misc/mediatek/sensors-1.0/accelerometer/jd_p10_mira_filter.h": ["bsp-core", null, "4eef5e8a0696eb4738101034c07216b2c1cd0ad8", "4eef5e8a0696eb4738101034c07216b2c1cd0ad8"],
+    "drivers/misc/mediatek/sensors-1.0/alsps/alsps.c": ["bsp-core", "c3565d593c2a31af27043ab85834153b78df7421", "635650ee8793255d6990368e3a63aab3b3779e8e", "635650ee8793255d6990368e3a63aab3b3779e8e"],
+    "drivers/misc/mediatek/sensors-1.0/alsps/jd_p10_stk_als.c": ["bsp-core", "2f34dea6561478e69a1c6b2812f23694806903c2", "5d1221dc903a32537f4d9043eecf4c0fa746b0d7", "5d1221dc903a32537f4d9043eecf4c0fa746b0d7"],
+    "drivers/power/supply/mediatek/battery/Kconfig": ["gm30", "df6ed9212508444964ea2aa4008a5516c3b0b9f7", "743578406d070c80b61466d97f7e66dc5b518959", "de585ae432cd839ceb1e77bfb541890c99770d25"],
+    "drivers/power/supply/mediatek/battery/mtk_battery.c": ["gm30", "90e11ea8d7b6b2ae7c0a5b6abac222b0940f2317", "90e11ea8d7b6b2ae7c0a5b6abac222b0940f2317", "6c1ad4a9491d4100d9635b07c0d1ab6d02c7d1f3"],
+    "drivers/power/supply/mediatek/battery/mtk_battery_core.c": ["gm30", "e0a6985decefa0ffec33d60abd7f22a9cb38a45c", "ebd83ab3e4762cf38a859533fa64c07fdb2bc2e3", "0f4c56e3ef28ef37fe4295a54b003f7842bdba93"],
+    "drivers/power/supply/mediatek/battery/mtk_battery_recovery.c": ["gm30", "773f50821f16e4c78b5e9068334003eccf15249a", "773f50821f16e4c78b5e9068334003eccf15249a", "671c6a9b61863898a208883f9cbbbfe4c8367eb8"],
+    "drivers/power/supply/mediatek/charger/mtk_chg_type_det.c": ["bsp-core", "f7f5ba268d41dcf393513feca29ddd147017f3d5", "997805832d83e8642b58707f0ca97aaf98d86578", "997805832d83e8642b58707f0ca97aaf98d86578"],
+    "drivers/power/supply/mediatek/charger/smb1351-charger.c": ["bsp-core", "d945c625b398ff49d1396eee34f76a9eaeb7818f", "8d5226390a4496dad26ede3b13dad3a78fe6343a", "8d5226390a4496dad26ede3b13dad3a78fe6343a"],
+    "sound/soc/mediatek/Kconfig": ["bsp-core", "36a4c4d2f74a578d1c1b9973f854dfbbd06609b3", "44d8abf82669519268160541b94409f3b898fd3d", "44d8abf82669519268160541b94409f3b898fd3d"],
+    "sound/soc/mediatek/mt6768/Makefile": ["bsp-core", "2c811253225ec819900dd5d0c16538367b45ede0", "0b101f1864cdd62a5f1ee742bd7b0eb95504def8", "0b101f1864cdd62a5f1ee742bd7b0eb95504def8"],
+    "sound/soc/mediatek/mt6768/jd-p10-aw.c": ["bsp-core", null, "1c90d744a1ad1356d22345be97b1e69e91a2acae", "1c90d744a1ad1356d22345be97b1e69e91a2acae"],
+    "sound/soc/mediatek/mt6768/jd-p10-aw.h": ["bsp-core", null, "f3e9e22f3423f0450624332c3e77c6f3dd589d8f", "f3e9e22f3423f0450624332c3e77c6f3dd589d8f"],
+    "sound/soc/mediatek/mt6768/mt6768-mt6358.c": ["bsp-core", "02370c6ae206b65784f3103fc8ace6209964c6b6", "53c6f19e7fe2a9ed052eda5d2021dcf1b51fdf01", "53c6f19e7fe2a9ed052eda5d2021dcf1b51fdf01"],
+    "tools/testing/jd-p10/aw_pair_host.c": ["bsp-core", null, "31a16579f7c0f6221da0b5edc49a5e6a7edbedf2", "31a16579f7c0f6221da0b5edc49a5e6a7edbedf2"],
+    "tools/testing/jd-p10/test_aw_pair.py": ["bsp-core", null, "5b18a4329a0044153ae0a72f8d600c35c75752a2", "5b18a4329a0044153ae0a72f8d600c35c75752a2"],
+    "drivers/misc/mediatek/jd_shims.c": ["anchors", "a5b32f1117b96c6ea44c40ca03dce6498489ead5", "a5b32f1117b96c6ea44c40ca03dce6498489ead5", "a5b32f1117b96c6ea44c40ca03dce6498489ead5"],
+    "drivers/misc/mediatek/sensors-1.0/jd_p10_sensor_io.h": ["anchors", "2e513c5bc9f34e0044ade4737e0f0d3c3ffb2f9b", "2e513c5bc9f34e0044ade4737e0f0d3c3ffb2f9b", "2e513c5bc9f34e0044ade4737e0f0d3c3ffb2f9b"],
+    "drivers/misc/mediatek/typec/tcpc/tcpc_husb311.c": ["anchors", "3e11f2c0195d61355f0f34df280b39e0ef865f05", "3e11f2c0195d61355f0f34df280b39e0ef865f05", "3e11f2c0195d61355f0f34df280b39e0ef865f05"],
+    "drivers/power/supply/mediatek/charger/sgm4154x.c": ["anchors", "61ebc1fa9eee0767b0092aeeaeb5ad7696e7802b", "61ebc1fa9eee0767b0092aeeaeb5ad7696e7802b", "61ebc1fa9eee0767b0092aeeaeb5ad7696e7802b"],
+    "drivers/input/touchscreen/mediatek/hxchipset_hx83102p/himax_common.c": ["anchors", "12309b90fc4d02e7161114a5025239424f5275d1", "12309b90fc4d02e7161114a5025239424f5275d1", "12309b90fc4d02e7161114a5025239424f5275d1"],
+    "drivers/misc/mediatek/video/common/pwm10/ddp_pwm.c": ["anchors", "0559a6d41c42d4dd6e664df3c24a80c835773836", "0559a6d41c42d4dd6e664df3c24a80c835773836", "0559a6d41c42d4dd6e664df3c24a80c835773836"],
+    "drivers/Kconfig": ["anchors", "6cd999ae238f0278ea625dbf8efae8a0949529ec", "6cd999ae238f0278ea625dbf8efae8a0949529ec", "6cd999ae238f0278ea625dbf8efae8a0949529ec"],
+    "drivers/input/touchscreen/mediatek/hxchipset_hx83102p/Makefile": ["anchors", "bb96c4d926a565210ebf307579cf6cade56ce123", "bb96c4d926a565210ebf307579cf6cade56ce123", "bb96c4d926a565210ebf307579cf6cade56ce123"],
+    "drivers/misc/mediatek/extcon/extcon-mtk-usb.c": ["anchors", "3886e1d959f119ac5b5debe3c10b63bd3eb4de11", "3886e1d959f119ac5b5debe3c10b63bd3eb4de11", "3886e1d959f119ac5b5debe3c10b63bd3eb4de11"]
+  }
+}
