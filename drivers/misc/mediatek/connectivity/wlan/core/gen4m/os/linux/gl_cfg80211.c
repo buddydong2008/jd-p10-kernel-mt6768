@@ -517,6 +517,11 @@ static uint32_t wlanGetTxRateFromLinkStats(
 	IN uint32_t *pu4TxBw, IN uint8_t ucBssIndex)
 {
 	uint32_t rStatus = WLAN_STATUS_NOT_SUPPORTED;
+#if !defined(CONFIG_JD_P10_WIFI_STATION_BASE_RATE) || \
+	!defined(CONFIG_MACH_MT6768) || \
+	!defined(CONFIG_MTK_COMBO_CHIP_CONSYS_6768) || \
+	!defined(CONFIG_JD_P10_WMT_MODULE_EMI) || \
+	!defined(CFG_SUPPORT_CONNINFRA) || (CFG_SUPPORT_CONNINFRA != 0)
 #if CFG_SUPPORT_LLS
 	uint32_t u4MaxTxRate, u4Nss;
 	union {
@@ -581,6 +586,7 @@ static uint32_t wlanGetTxRateFromLinkStats(
 		*pu4TxBw, *pu4TxRate);
 
 #endif
+#endif /* keep the original TX statistics lookup outside JD P10 WMT */
 	return rStatus;
 }
 #endif

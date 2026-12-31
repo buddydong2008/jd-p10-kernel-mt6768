@@ -875,6 +875,19 @@ int connac_get_rx_rate_info(struct ADAPTER *prAdapter,
 	uint32_t *pu4RxMode,
 	uint32_t *pu4FrMode,
 	uint32_t *pu4Sgi);
+#if defined(CONFIG_JD_P10_WIFI_RX_INDEX) && CONFIG_JD_P10_WIFI_RX_INDEX && \
+	defined(CONFIG_MACH_MT6768) && \
+	defined(CONFIG_MTK_COMBO_CHIP_CONSYS_6768) && \
+	defined(CONFIG_JD_P10_WMT_MODULE_EMI) && defined(CONNAC) && \
+	defined(CFG_SUPPORT_CONNINFRA) && (CFG_SUPPORT_CONNINFRA == 0) && \
+	defined(CFG_SUPPORT_DUAL_STA) && (CFG_SUPPORT_DUAL_STA == 1)
+#define JD_P10_CONNAC_RX_INDEX
+extern struct mt66xx_chip_info mt66xx_chip_info_connac;
+extern struct CHIP_DBG_OPS connac_debug_ops;
+int jd_p10_connac_rx_rate(struct ADAPTER *prAdapter, uint8_t ucBssIdx,
+		uint32_t *pu4Rate, uint32_t *pu4Nss, uint32_t *pu4RxMode,
+		uint32_t *pu4FrMode, uint32_t *pu4Sgi);
+#endif
 #endif
 
 #if (CFG_SUPPORT_CONNAC2X == 1)

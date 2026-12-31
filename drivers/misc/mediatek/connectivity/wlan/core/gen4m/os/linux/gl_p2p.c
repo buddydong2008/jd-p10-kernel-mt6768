@@ -895,6 +895,33 @@ void p2pFreeMemSafe(struct GLUE_INFO *prGlueInfo,
 	kalMemFree(prTmpMemInfo, VIR_MEM_TYPE, size);
 }
 
+#if defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && \
+	defined(CONFIG_JD_P10_WIFI_ROLE_RETRY) && defined(CONFIG_MACH_MT6768) && \
+	CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT
+#define JD_P10_NET_REGISTRATION
+
+/* Called only under SPIN_LOCK_NET_DEV, before publishing the first role. */
+static u_int8_t jd_p10_roles_present(struct GLUE_INFO *glue)
+{
+	struct ADAPTER *adapter = glue->prAdapter;
+	uint32_t count, i;
+
+	if (!adapter->prP2pInfo)
+		return FALSE;
+	count = adapter->prP2pInfo->u4DeviceNum;
+	if (!count || count > KAL_P2P_NUM)
+		return FALSE;
+	for (i = 0; i < count; i++) {
+		struct GL_P2P_INFO *role = glue->prP2PInfo[i];
+
+		if (!role || !role->prDevHandler ||
+		    role->prDevHandler->reg_state == NETREG_RELEASED)
+			return FALSE;
+	}
+	return TRUE;
+}
+#endif
+
 u_int8_t p2pNetRegister(struct GLUE_INFO *prGlueInfo,
 		u_int8_t fgIsRtnlLockAcquired)
 {
@@ -904,6 +931,9 @@ u_int8_t p2pNetRegister(struct GLUE_INFO *prGlueInfo,
 	struct ADAPTER *prAdapter = NULL;
 	u_int8_t ret = FALSE;
 	uint32_t i;
+#ifdef JD_P10_NET_REGISTRATION
+	u_int8_t jd_p10_failed = FALSE;
+#endif
 
 	GLUE_SPIN_LOCK_DECLARATION();
 
@@ -915,11 +945,21 @@ u_int8_t p2pNetRegister(struct GLUE_INFO *prGlueInfo,
 	GLUE_ACQUIRE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
 	if (prAdapter->rP2PNetRegState == ENUM_NET_REG_STATE_UNREGISTERED &&
 		prAdapter->rP2PRegState == ENUM_P2P_REG_STATE_REGISTERED) {
+#ifdef JD_P10_NET_REGISTRATION
+		if (!fgIsRtnlLockAcquired && !jd_p10_roles_present(prGlueInfo)) {
+			GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
+			return FALSE;
+		}
+#endif
 		prAdapter->rP2PNetRegState = ENUM_NET_REG_STATE_REGISTERING;
 		fgDoRegister = TRUE;
 	}
 	GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
 
+#ifdef JD_P10_NET_REGISTRATION
+	if (!fgDoRegister && !fgIsRtnlLockAcquired)
+		return FALSE;
+#endif
 	if (!fgDoRegister)
 		return TRUE;
 
@@ -960,6 +1000,9 @@ u_int8_t p2pNetRegister(struct GLUE_INFO *prGlueInfo,
 
 		/* register for net device */
 		if (register_netdev(prDevHandler) < 0) {
+#ifdef JD_P10_NET_REGISTRATION
+			jd_p10_failed = TRUE;
+#endif
 			DBGLOG(INIT, WARN,
 				"unable to register netdevice for p2p\n");
 			/* free dev in glUnregisterP2P() */
@@ -983,8 +1026,13 @@ u_int8_t p2pNetRegister(struct GLUE_INFO *prGlueInfo,
 	prAdapter->rP2PNetRegState = ENUM_NET_REG_STATE_REGISTERED;
 	GLUE_RELEASE_SPIN_LOCK(prGlueInfo, SPIN_LOCK_NET_DEV);
 fail:
+#ifdef JD_P10_NET_REGISTRATION
+	if (jd_p10_failed && !fgIsRtnlLockAcquired)
+		return FALSE;
+#endif
 	return ret;
 }
+#undef JD_P10_NET_REGISTRATION
 
 u_int8_t p2pNetUnregister(struct GLUE_INFO *prGlueInfo,
 		u_int8_t fgIsRtnlLockAcquired)
@@ -1282,6 +1330,12 @@ int glSetupP2P(struct GLUE_INFO *prGlueInfo, struct wireless_dev *prP2pWdev,
  *           FALSE
  */
 /*---------------------------------------------------------------------------*/
+#if defined(CONFIG_JD_P10_WIFI_ROLE_RESERVE) && \
+	defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && defined(CONFIG_MACH_MT6768) && \
+	CFG_ENABLE_UNIFY_WIPHY && CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT && \
+	(KAL_P2P_NUM == 2) && KERNEL_VERSION(3, 17, 0) <= CFG80211_VERSION_CODE
+#define JD_P10_RESERVE_PAIR
+#endif
 u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 		const char *prDevName2, uint8_t ucApMode)
 {
@@ -1293,6 +1347,9 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 	struct net_device *prP2pDev = NULL;
 	struct wiphy *prWiphy = NULL;
 	const char *prSetDevName;
+#ifdef JD_P10_RESERVE_PAIR
+	struct net_device *jd_next = NULL;
+#endif
 #if (CFG_ENABLE_UNIFY_WIPHY == 0)
 	struct GL_HIF_INFO *prHif = NULL;
 	struct device *prDev;
@@ -1310,6 +1367,11 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 	    (ucApMode == RUNNING_DUAL_P2P_MODE)) {
 		ucRegisterNum = 2;
 		glP2pCreateWirelessDevice(prGlueInfo);
+#ifdef JD_P10_RESERVE_PAIR
+		/* A reused second wireless device is valid even if creation skipped. */
+		if (!gprP2pRoleWdev[1])
+			return FALSE;
+#endif
 	}
 
 	do {
@@ -1338,6 +1400,10 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 
 		if (!gprP2pRoleWdev[i]) {
 			DBGLOG(P2P, ERROR, "gprP2pRoleWdev[%d] is NULL\n", i);
+#ifdef JD_P10_RESERVE_PAIR
+			if (jd_next)
+				free_netdev(jd_next);
+#endif
 			return FALSE;
 		}
 
@@ -1351,6 +1417,13 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 		prP2pWdev->wiphy = prWiphy;
 
 		/* allocate netdev */
+#ifdef JD_P10_RESERVE_PAIR
+		if (jd_next) {
+			prP2pDev = jd_next;
+			jd_next = NULL;
+			goto jd_p10_have_device;
+		}
+#endif
 #if KERNEL_VERSION(3, 17, 0) <= CFG80211_VERSION_CODE
 		prP2pDev = alloc_netdev_mq(
 					sizeof(struct NETDEV_PRIVATE_GLUE_INFO),
@@ -1366,6 +1439,21 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 			DBGLOG(INIT, WARN, "unable to allocate ndev for p2p\n");
 			goto err_alloc_netdev;
 		}
+#ifdef JD_P10_RESERVE_PAIR
+		if (ucRegisterNum == 2 && !i) {
+			const char *name = ucApMode == RUNNING_P2P_AP_MODE ?
+				prDevName2 : prDevName;
+
+			jd_next = alloc_netdev_mq(sizeof(struct NETDEV_PRIVATE_GLUE_INFO),
+						  name, NET_NAME_PREDICTABLE,
+						  ether_setup, CFG_MAX_TXQ_NUM);
+			if (!jd_next) {
+				free_netdev(prP2pDev);
+				return FALSE;
+			}
+		}
+jd_p10_have_device:
+#endif
 
 		COPY_MAC_ADDR(rMacAddr,
 				prAdapter->rWifiVar.aucInterfaceAddress[i]);
@@ -1381,6 +1469,10 @@ u_int8_t glRegisterP2P(struct GLUE_INFO *prGlueInfo, const char *prDevName,
 				 != 0) {
 			DBGLOG(INIT, WARN, "glSetupP2P FAILED\n");
 			free_netdev(prP2pDev);
+#ifdef JD_P10_RESERVE_PAIR
+			if (jd_next)
+				free_netdev(jd_next);
+#endif
 			return FALSE;
 		}
 
@@ -1412,6 +1504,7 @@ err_reg_netdev:
 err_alloc_netdev:
 	return FALSE;
 }				/* end of glRegisterP2P() */
+#undef JD_P10_RESERVE_PAIR
 
 #if CFG_ENABLE_UNIFY_WIPHY
 u_int8_t glP2pCreateWirelessDevice(struct GLUE_INFO *prGlueInfo)

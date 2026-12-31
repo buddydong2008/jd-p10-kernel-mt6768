@@ -339,6 +339,84 @@ config MTK_COMBO_WIFI
 	select WIRELESS_EXT
 	select WEXT_PRIV
 
+config JD_P10_WIFI_ROLE_RETRY
+	bool "JD P10: reject a Wi-Fi role change during unfinished teardown"
+	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
+	default n
+	help
+	  Keep ownership of the previous role until gen4m finishes its
+	  removal. Report a failed transition to WMT so the same command
+	  can be retried. This option does not schedule another request.
+
+config JD_P10_WIFI_ROLE_PUBLISH
+	bool "JD P10: check Wi-Fi role creation and network registration"
+	depends on JD_P10_WIFI_ROLE_RETRY
+	default n
+	help
+	  Report a failed Android WMT mode change if any interface could
+	  not be published. Refuse a new launch while an incomplete role
+	  still owns private objects. Do not retry or free them here.
+
+config JD_P10_WIFI_ROLE_RESERVE
+	bool "JD P10: reserve the second Wi-Fi interface before role setup"
+	depends on JD_P10_WIFI_ROLE_PUBLISH
+	default n
+	help
+	  In unified dual mode, check both wireless interfaces and allocate
+	  both network devices before starting either role. Release only
+	  unused allocations if the pair cannot be prepared.
+
+config JD_P10_WIFI_ROLE_CACHE
+	bool "JD P10: invalidate WMT mode before interface changes"
+	depends on JD_P10_WIFI_ROLE_PUBLISH
+	default n
+	help
+	  Invalidate the cached Android Wi-Fi mode when a request may
+	  remove its interfaces. A failed transition must not bypass
+	  the mode handler when the old service mode is requested again.
+
+config JD_P10_WIFI_NVRAM_STATUS
+	bool "JD P10: report declined Wi-Fi settings submissions"
+	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
+	default n
+	help
+	  For the fixed-size settings path, report failure if the driver
+	  could not prepare or submit the command. Do not mark the record
+	  sent on that attempt. This does not retry or wait for firmware.
+
+config JD_P10_WIFI_WAKE_SOURCES
+	bool "JD P10: request gen4m wake sources for the WMT path"
+	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
+	depends on ANDROID && PM_SLEEP
+	default n
+	help
+	  Use the existing gen4m Android wake sources on the 6768 WMT path.
+	  An explicit CFG_ENABLE_WAKE_LOCK setting still takes precedence.
+	  Rebuild all Wi-Fi objects together and check suspend and cleanup.
+
+config JD_P10_WIFI_STATION_BASE_RATE
+	bool "JD P10: use the gen4m station link rate without a second TX query"
+	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
+	default n
+	help
+	  Keep the TX rate from the normal station query on the 6768 WMT path.
+	  Skip only the extra current-TX-rate link statistics request here.
+	  Other link statistics remain available. Compare both modes on device.
+
+config JD_P10_WIFI_RX_INDEX
+	bool "JD P10: select the second STA for Connac RX rate reporting"
+	depends on MACH_MT6768 && MTK_COMBO_CHIP_CONSYS_6768
+	depends on MTK_COMBO_WIFI && JD_P10_WMT_MODULE_EMI
+	default n
+	help
+	  Use the second AIS station record for the second RX rate query.
+	  Require the original 6768 WMT Connac provider and dual STA.
+	  Compare both client interfaces with separate link rates.
+
 config MTK_PASSPOINT_R1_SUPPORT
 	bool "MTK_PASSPOINT_R1_SUPPORT"
 	depends on MTK_COMBO_WIFI

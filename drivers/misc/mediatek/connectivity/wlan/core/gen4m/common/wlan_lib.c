@@ -5372,14 +5372,24 @@ uint32_t wlanLoadManufactureData(IN struct ADAPTER
 
 	} else {
 
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
+		uint32_t u4JdP10SubmitStatus;
+#endif
 		prCmdNvramSettings = (struct CMD_NVRAM_SETTING *)kalMemAlloc(
 				      sizeof(struct CMD_NVRAM_SETTING),
 				      VIR_MEM_TYPE);
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
+		if (!prCmdNvramSettings)
+			return WLAN_STATUS_FAILURE;
+#endif
 
 		kalMemCopy(&prCmdNvramSettings->rNvramSettings,
 			   &prRegInfo->prNvramSettings->u2Part1OwnVersion,
 			   sizeof(struct CMD_NVRAM_SETTING));
 		ASSERT(sizeof(struct WIFI_CFG_PARAM_STRUCT) == 2048);
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
+		u4JdP10SubmitStatus =
+#endif
 		wlanSendSetQueryCmd(prAdapter,
 				    CMD_ID_SET_NVRAM_SETTINGS,
 				    TRUE,
@@ -5390,6 +5400,11 @@ uint32_t wlanLoadManufactureData(IN struct ADAPTER
 
 		kalMemFree(prCmdNvramSettings, VIR_MEM_TYPE,
 				   sizeof(struct CMD_NVRAM_SETTING));
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_JD_P10_WIFI_NVRAM_STATUS)
+		if (u4JdP10SubmitStatus != WLAN_STATUS_PENDING &&
+		    u4JdP10SubmitStatus != WLAN_STATUS_SUCCESS)
+			return u4JdP10SubmitStatus;
+#endif
 	}
 
 
@@ -12756,6 +12771,17 @@ int wlanGetRxRate(IN struct GLUE_INFO *prGlueInfo,
 
 	prChipDbg = prAdapter->chip_info->prDebugOps;
 	if (prChipDbg && prChipDbg->get_rx_rate_info) {
+#ifdef JD_P10_CONNAC_RX_INDEX
+		if (ucBssIdx == 1 &&
+		    prAdapter->chip_info == &mt66xx_chip_info_connac &&
+		    prChipDbg == &connac_debug_ops &&
+		    prChipDbg->get_rx_rate_info == connac_get_rx_rate_info) {
+			if (prAdapter->ucHwBssIdNum <= ucBssIdx)
+				goto errhandle;
+			rv = jd_p10_connac_rx_rate(prAdapter, ucBssIdx,
+				&rate, &nss, &rxmode, &frmode, &sgi);
+		} else {
+#endif
 		rv = prChipDbg->get_rx_rate_info(
 				prAdapter,
 				&rate,
@@ -12763,6 +12789,9 @@ int wlanGetRxRate(IN struct GLUE_INFO *prGlueInfo,
 				&rxmode,
 				&frmode,
 				&sgi);
+#ifdef JD_P10_CONNAC_RX_INDEX
+		}
+#endif
 
 		if (rv < 0)
 			goto errhandle;

@@ -252,6 +252,14 @@
 /* Enable handling BA Request advance SSN before data in previous window */
 #define CFG_SUPPORT_RX_OOR_BAR	1
 
+#if defined(CONFIG_JD_P10_WIFI_WAKE_SOURCES) && defined(CONFIG_MACH_MT6768) && \
+	defined(CONFIG_MTK_COMBO_CHIP_CONSYS_6768) && \
+	defined(CONFIG_JD_P10_WMT_MODULE_EMI) && defined(CONFIG_ANDROID) && \
+	defined(CONFIG_PM_SLEEP) && defined(CFG_SUPPORT_CONNINFRA) && \
+	(CFG_SUPPORT_CONNINFRA == 0) && !defined(CFG_ENABLE_WAKE_LOCK)
+#define CFG_ENABLE_WAKE_LOCK 1
+#endif
+
 /* Enable Android wake_lock operations */
 #ifndef CFG_ENABLE_WAKE_LOCK
 #define CFG_ENABLE_WAKE_LOCK	0

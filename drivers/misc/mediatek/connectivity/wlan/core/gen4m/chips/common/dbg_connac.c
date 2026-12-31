@@ -2151,6 +2151,16 @@ int connac_get_rx_rate_info(IN struct ADAPTER *prAdapter,
 		OUT uint32_t *pu4RxMode, OUT uint32_t *pu4FrMode,
 		OUT uint32_t *pu4Sgi)
 {
+#ifdef JD_P10_CONNAC_RX_INDEX
+	return jd_p10_connac_rx_rate(prAdapter, AIS_DEFAULT_INDEX,
+		pu4Rate, pu4Nss, pu4RxMode, pu4FrMode, pu4Sgi);
+}
+
+int jd_p10_connac_rx_rate(struct ADAPTER *prAdapter, uint8_t ucBssIdx,
+		uint32_t *pu4Rate, uint32_t *pu4Nss, uint32_t *pu4RxMode,
+		uint32_t *pu4FrMode, uint32_t *pu4Sgi)
+{
+#endif
 	struct STA_RECORD *prStaRec;
 	uint32_t rxmode = 0, rate = 0, frmode = 0, sgi = 0, nsts = 0;
 	uint32_t groupid = 0, stbc = 0, nss = 0;
@@ -2161,7 +2171,11 @@ int connac_get_rx_rate_info(IN struct ADAPTER *prAdapter,
 		(!pu4Sgi))
 		return -1;
 
+#ifdef JD_P10_CONNAC_RX_INDEX
+	prStaRec = aisGetStaRecOfAP(prAdapter, ucBssIdx);
+#else
 	prStaRec = aisGetStaRecOfAP(prAdapter, AIS_DEFAULT_INDEX);
+#endif
 	if (prStaRec) {
 		ucWlanIdx = prStaRec->ucWlanIndex;
 	} else {

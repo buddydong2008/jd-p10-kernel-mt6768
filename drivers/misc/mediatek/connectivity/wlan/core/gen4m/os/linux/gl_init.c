@@ -3817,6 +3817,37 @@ static void wlan_late_resume(struct early_suspend *h)
 
 #if (CFG_MTK_ANDROID_WMT || WLAN_INCLUDE_PROC)
 
+#if defined(CONFIG_JD_P10_WIFI_ROLE_RETRY) && \
+	defined(CONFIG_MACH_MT6768) && CFG_MTK_ANDROID_WMT && CFG_ENABLE_WIFI_DIRECT
+#define JD_P10_CHECK_P2P_IDLE
+#ifdef CONFIG_JD_P10_WIFI_ROLE_PUBLISH
+#define JD_P10_CHECK_P2P_PUBLISH
+#endif
+static u_int8_t jd_p10_p2p_idle(struct GLUE_INFO *glue)
+{
+	struct ADAPTER *adapter = glue->prAdapter;
+	u_int8_t idle;
+#ifdef JD_P10_CHECK_P2P_PUBLISH
+	uint32_t slot;
+#endif
+
+	GLUE_SPIN_LOCK_DECLARATION();
+
+	GLUE_ACQUIRE_SPIN_LOCK(glue, SPIN_LOCK_NET_DEV);
+	idle = !adapter->fgIsP2PRegistered &&
+		adapter->rP2PRegState == ENUM_P2P_REG_STATE_UNREGISTERED &&
+		adapter->rP2PNetRegState == ENUM_NET_REG_STATE_UNREGISTERED;
+#ifdef JD_P10_CHECK_P2P_PUBLISH
+	/* A failed dual launch may still own the first private role. */
+	for (slot = 0; idle && slot < KAL_P2P_NUM; slot++)
+		if (glue->prP2PInfo[slot])
+			idle = FALSE;
+#endif
+	GLUE_RELEASE_SPIN_LOCK(glue, SPIN_LOCK_NET_DEV);
+	return idle;
+}
+#endif
+
 void reset_p2p_mode(struct GLUE_INFO *prGlueInfo)
 {
 	struct PARAM_CUSTOM_P2P_SET_STRUCT rSetP2P;
@@ -3836,7 +3867,9 @@ void reset_p2p_mode(struct GLUE_INFO *prGlueInfo)
 			sizeof(struct PARAM_CUSTOM_P2P_SET_STRUCT),
 			FALSE, FALSE, TRUE, &u4BufLen);
 
+#ifndef JD_P10_CHECK_P2P_IDLE
 	prGlueInfo->prAdapter->fgIsP2PRegistered = FALSE;
+#endif
 
 	DBGLOG(INIT, INFO,
 			"ret = 0x%08x\n", (uint32_t) rWlanStatus);
@@ -3894,8 +3927,23 @@ int set_p2p_mode_handler(struct net_device *netdev,
 		&& !kalIsResetting()) {
 		DBGLOG(INIT, WARN, "Resetting p2p mode\n");
 		reset_p2p_mode(prGlueInfo);
+#ifdef JD_P10_CHECK_P2P_IDLE
+		/* A skipped or timed-out request need not have released the role. */
+#ifdef CONFIG_JD_P10_WIFI_ROLE_CACHE
+		if (!jd_p10_p2p_idle(prGlueInfo))
+			return -EBUSY;
+#else
+		if (!jd_p10_p2p_idle(prGlueInfo))
+			return -1;
+#endif
+#endif
 	}
 
+#ifdef JD_P10_CHECK_P2P_PUBLISH
+	if (p2pmode.u4Enable && !kalIsResetting() &&
+	    !jd_p10_p2p_idle(prGlueInfo))
+		return -1;
+#endif
 	rSetP2P.u4Enable = p2pmode.u4Enable;
 	rSetP2P.u4Mode = p2pmode.u4Mode;
 
@@ -3913,18 +3961,34 @@ int set_p2p_mode_handler(struct net_device *netdev,
 			prGlueInfo->prAdapter->fgIsP2PRegistered,
 			kalIsResetting());
 
+#if defined(JD_P10_CHECK_P2P_PUBLISH) && defined(CONFIG_JD_P10_WIFI_ROLE_CACHE)
+	/* Do not pair an unfinished explicit disable with another teardown. */
+	if (!rSetP2P.u4Enable && !kalIsResetting() &&
+	    !jd_p10_p2p_idle(prGlueInfo))
+		return -EBUSY;
+#endif
 
 	/* Need to check fgIsP2PRegistered, in case of whole chip reset.
 	 * in this case, kalIOCTL return success always,
 	 * and prGlueInfo->prP2PInfo[0] may be NULL
 	 */
+#ifdef JD_P10_CHECK_P2P_PUBLISH
+	if (rSetP2P.u4Enable && !kalIsResetting()) {
+		if (!prGlueInfo->prAdapter->fgIsP2PRegistered)
+			return -1;
+		return p2pNetRegister(prGlueInfo, FALSE) ? 0 : -1;
+	}
+#else
 	if ((rSetP2P.u4Enable)
 	    && (prGlueInfo->prAdapter->fgIsP2PRegistered)
 	    && (kalIsResetting() == FALSE))
 		p2pNetRegister(prGlueInfo, FALSE);
+#endif
 
 	return 0;
 }
+#undef JD_P10_CHECK_P2P_IDLE
+#undef JD_P10_CHECK_P2P_PUBLISH
 
 #endif
 

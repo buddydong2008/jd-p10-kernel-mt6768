@@ -412,6 +412,10 @@ static int WIFI_close(struct inode *inode, struct file *file)
 	return 0;
 }
 
+#if defined(CONFIG_JD_P10_WIFI_ROLE_CACHE) && \
+	defined(CONFIG_JD_P10_WIFI_ROLE_PUBLISH) && defined(CONFIG_MACH_MT6768)
+#define JD_P10_WMT_ROLE_CACHE
+#endif
 ssize_t WIFI_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos)
 {
 	int32_t retval = -EIO;
@@ -420,6 +424,9 @@ ssize_t WIFI_write(struct file *filp, const char __user *buf, size_t count, loff
 	struct PARAM_CUSTOM_P2P_SET_STRUCT p2pmode;
 	int32_t wait_cnt = 0;
 	int copy_size = 0;
+#ifdef JD_P10_WMT_ROLE_CACHE
+	int32_t jd_role_result;
+#endif
 
 	down(&wr_mtx);
 	if (count <= 0) {
@@ -609,7 +616,15 @@ ssize_t WIFI_write(struct file *filp, const char __user *buf, size_t count, loff
 				}
 				p2pmode.u4Enable = 1;
 				p2pmode.u4Mode = 3;
+#ifdef JD_P10_WMT_ROLE_CACHE
+				wlan_mode = WLAN_MODE_HALT;
+				jd_role_result = pf_set_p2p_mode(netdev, p2pmode);
+				if (jd_role_result == -EBUSY)
+					goto done;
+				if (jd_role_result != 0) {
+#else
 				if (pf_set_p2p_mode(netdev, p2pmode) != 0) {
+#endif
 					WIFI_ERR_FUNC("Set wlan mode fail\n");
 					/* Goto Non-concurrent mode */
 				} else {
@@ -632,12 +647,20 @@ ssize_t WIFI_write(struct file *filp, const char __user *buf, size_t count, loff
 			    (wlan_mode == WLAN_MODE_STA_P2P && (local[0] == 'A'))) {
 				p2pmode.u4Enable = 0;
 				p2pmode.u4Mode = 0;
+#ifdef JD_P10_WMT_ROLE_CACHE
+				/* The old netdev can disappear even on failure. */
+				wlan_mode = WLAN_MODE_HALT;
+#endif
 				if (pf_set_p2p_mode(netdev, p2pmode) != 0) {
 					WIFI_ERR_FUNC("Turn off p2p/ap mode fail");
 					goto done;
 				}
 			}
 
+#ifdef JD_P10_WMT_ROLE_CACHE
+			/* Includes transition from a previously cached dual mode. */
+			wlan_mode = WLAN_MODE_HALT;
+#endif
 			if (local[0] == 'S' || local[0] == 'P') {
 				p2pmode.u4Enable = 1;
 				p2pmode.u4Mode = 0;
@@ -784,6 +807,7 @@ done:
 	up(&wr_mtx);
 	return retval;
 }
+#undef JD_P10_WMT_ROLE_CACHE
 
 const struct file_operations WIFI_fops = {
 	.open = WIFI_open,
