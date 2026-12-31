@@ -151,6 +151,12 @@ static int ccu_i2c_probe_4(struct i2c_client *client,
 
 static int ccu_i2c_remove(struct i2c_client *client)
 {
+#ifdef CONFIG_MACH_MT6768
+	if (g_ccuI2cClient2 == client)
+		g_ccuI2cClient2 = NULL;
+	if (g_ccuI2cClient4 == client)
+		g_ccuI2cClient4 = NULL;
+#endif
 	return 0;
 }
 
@@ -164,16 +170,31 @@ int ccu_i2c_register_driver(void)
 	LOG_DBG("i2c_add_driver(&ccu_i2c_2_driver)++\n");
 	i2c_ret = i2c_add_driver(&ccu_i2c_2_driver);
 	LOG_DBG("i2c_add_driver(&ccu_i2c_2_driver), ret: %d--\n", i2c_ret);
+#ifdef CONFIG_MACH_MT6768
+	if (i2c_ret)
+		return i2c_ret;
+#endif
 	LOG_DBG("i2c_add_driver(&ccu_i2c_4_driver)++\n");
 	i2c_ret = i2c_add_driver(&ccu_i2c_4_driver);
 	LOG_DBG("i2c_add_driver(&ccu_i2c_4_driver), ret: %d--\n", i2c_ret);
+#ifdef CONFIG_MACH_MT6768
+	if (i2c_ret) {
+		i2c_del_driver(&ccu_i2c_2_driver);
+		return i2c_ret;
+	}
+#endif
 	return 0;
 }
 
 int ccu_i2c_delete_driver(void)
 {
+#ifdef CONFIG_MACH_MT6768
+	i2c_del_driver(&ccu_i2c_4_driver);
+	i2c_del_driver(&ccu_i2c_2_driver);
+#else
 	i2c_del_driver(&ccu_i2c_2_driver);
 	i2c_del_driver(&ccu_i2c_4_driver);
+#endif
 
 	return 0;
 }
@@ -181,6 +202,11 @@ int ccu_i2c_delete_driver(void)
 int ccu_i2c_set_channel(uint32_t i2c_id)
 {
 	if (i2c_id == 2 || i2c_id == 4) {
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+		/* A live channel owns the adapter until buffer mode is off. */
+		if (ccu_i2c_enabled && i2c_id != g_ccu_i2c_id)
+			return -EBUSY;
+#endif
 		g_ccu_i2c_id = i2c_id;
 		return 0;
 	} else
@@ -189,10 +215,17 @@ int ccu_i2c_set_channel(uint32_t i2c_id)
 
 int ccu_i2c_buf_mode_init(unsigned char i2c_write_id, int transfer_len)
 {
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+	int ret = ccu_i2c_buf_mode_en(1);
+
+	if (ret < 0)
+		return ret;
+#else
 	if (ccu_i2c_buf_mode_en(1) == -1) {
 		LOG_DBG("i2c_buf_mode_en fail\n");
 		return -1;
 	}
+#endif
 
 	LOG_DBG_MUST("%s done.\n", __func__);
 
@@ -207,13 +240,21 @@ int ccu_i2c_buf_mode_en(int enable)
 
 	LOG_DBG_MUST("i2c_buf_mode_en %d\n", enable);
 
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+	if (!enable && !ccu_i2c_enabled)
+		return 0;
+#endif
 	pClient = getCcuI2cClient();
 
 	LOG_DBG("i2c_buf_mode_en, pClient: %p\n", pClient);
 
 	if (pClient == NULL) {
 		LOG_ERR("i2c_client is null\n");
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+		return -ENODEV;
+#else
 		return -1;
+#endif
 	}
 
 	LOG_DBG_MUST("ccu_i2c_enabled %d\n", ccu_i2c_enabled);
@@ -222,6 +263,10 @@ int ccu_i2c_buf_mode_en(int enable)
 		if (ccu_i2c_enabled == MFALSE) {
 			ret = i2c_ccu_enable(
 				pClient->adapter, I2C_BASE_OFS_CH1);
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+			if (ret < 0)
+				return ret;
+#endif
 			ccu_i2c_enabled = MTRUE;
 
 			LOG_DBG_MUST("i2c_ccu_enable done(%d).\n", ret);

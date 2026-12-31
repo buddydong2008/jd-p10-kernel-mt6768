@@ -1578,6 +1578,15 @@ int i2c_ccu_enable(struct i2c_adapter *adap, u16 ch_offset)
 	i2c->is_ccu_trig = false;
 	i2c->ext_data.is_ch_offset = false;
 	mutex_unlock(&i2c->i2c_mutex);
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+	/* Only a complete trigger leaves a vote for i2c_ccu_disable(). */
+	if (ret != 1) {
+		mt_i2c_wait_done(i2c, i2c->ccu_offset);
+		mt_i2c_clock_disable(i2c);
+		if (ret >= 0)
+			ret = -EIO;
+	}
+#endif
 	return ret;
 }
 EXPORT_SYMBOL(i2c_ccu_enable);

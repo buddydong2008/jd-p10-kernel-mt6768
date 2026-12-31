@@ -69,6 +69,10 @@
 #define CCU_CLK_PWR_NUM 2
 
 static int32_t _user_count;
+#ifdef CONFIG_MACH_MT6768
+static DECLARE_WAIT_QUEUE_HEAD(ccu_last_close);
+static struct cdev *ccu_live;
+#endif
 
 struct clk *ccu_clk_pwr_ctrl[CCU_CLK_PWR_NUM];
 
@@ -186,6 +190,9 @@ static struct platform_driver ccu_driver = {
 	.driver = {
 		   .name = CCU_DEV_NAME,
 		   .owner = THIS_MODULE,
+#ifdef CONFIG_MACH_MT6768
+		   .suppress_bind_attrs = true,
+#endif
 #ifdef CONFIG_OF
 		   .of_match_table = ccu_of_ids,
 #endif
@@ -415,6 +422,12 @@ static int ccu_open(struct inode *inode, struct file *flip)
 	struct ccu_user_s *user = NULL;
 
 	mutex_lock(&g_ccu_device->dev_mutex);
+#ifdef CONFIG_MACH_MT6768
+	if (!ccu_live || ccu_live != inode->i_cdev) {
+		mutex_unlock(&g_ccu_device->dev_mutex);
+		return -ENODEV;
+	}
+#endif
 
 	LOG_INF_MUST("%s pid:%d tid:%d cnt:%d+\n",
 		__func__, current->pid, current->tgid, _user_count);
@@ -574,6 +587,16 @@ int ccu_clock_enable(void)
 	LOG_DBG_MUST("%s %d.\n", __func__, _clk_count);
 	mutex_lock(&g_ccu_device->clk_mutex);
 
+#ifdef CONFIG_MACH_MT6768
+	ret = clk_prepare_enable(ccu_clk_pwr_ctrl[0]);
+	if (!ret) {
+		ret = clk_prepare_enable(ccu_clk_pwr_ctrl[1]);
+		if (ret)
+			clk_disable_unprepare(ccu_clk_pwr_ctrl[0]);
+		else
+			_clk_count++;
+	}
+#else
 	_clk_count++;
 	ret = clk_prepare_enable(ccu_clk_pwr_ctrl[0]);
 	if (ret)
@@ -581,6 +604,7 @@ int ccu_clock_enable(void)
 	ret = clk_prepare_enable(ccu_clk_pwr_ctrl[1]);
 	if (ret)
 		LOG_ERR("CCU_CLK_CAM_CCU enable fail.\n");
+#endif
 
 	mutex_unlock(&g_ccu_device->clk_mutex);
 	if (ret)
@@ -962,6 +986,9 @@ static int ccu_release(struct inode *inode, struct file *flip)
 	LOG_INF_MUST("%s -", __func__);
 
 	mutex_unlock(&g_ccu_device->dev_mutex);
+#ifdef CONFIG_MACH_MT6768
+	wake_up_all(&ccu_last_close);
+#endif
 
 	return 0;
 }
@@ -1082,7 +1109,11 @@ static inline int ccu_reg_chardev(void)
 	}
 
 	/* Attatch file operation. */
+#ifdef CONFIG_MACH_MT6768
+	ccu_chardev->ops = &ccu_fops;
+#else
 	cdev_init(ccu_chardev, &ccu_fops);
+#endif
 
 	ccu_chardev->owner = THIS_MODULE;
 
@@ -1090,6 +1121,10 @@ static inline int ccu_reg_chardev(void)
 	ret = cdev_add(ccu_chardev, ccu_devt, 1);
 	if ((ret) < 0) {
 		LOG_ERR("Attatch file operation failed, %d\n", ret);
+#ifdef CONFIG_MACH_MT6768
+		kobject_put(&ccu_chardev->kobj);
+		ccu_chardev = NULL;
+#endif
 		goto EXIT;
 	}
 
@@ -1112,6 +1147,12 @@ static int ccu_read_platform_info_from_dt(struct device_node *node)
 	ret = of_property_read_u32_array(node, "reg", reg, 4);
 	if (ret < 0)
 		LOG_ERR("of_property_read_u32_array ERR : %d\n", ret);
+#ifdef CONFIG_MACH_MT6768
+	if (ret)
+		return ret;
+	if (reg[0] || !reg[1] || reg[2] || reg[3] < 0x1000)
+		return -EINVAL;
+#endif
 
 	ccu_hw_base = reg[1];
 
@@ -1135,6 +1176,155 @@ static int ccu_read_platform_info_from_dt(struct device_node *node)
 	return ret;
 }
 
+#ifdef CONFIG_MACH_MT6768
+/* One controller. Keep dev_mutex until the complete instance is visible. */
+static int ccu_prepare_platform(struct platform_device *pdev)
+{
+	struct ccu_device_s *d = g_ccu_device;
+	struct device *dev = &pdev->dev;
+	struct device_node *np = dev->of_node;
+	static const char * const clocks[] = { "CAM_PWR", "CCU_CLK_CAM_CCU" };
+	unsigned int cells[3];
+	unsigned int i;
+	int ret;
+
+	ret = ccu_read_platform_info_from_dt(np);
+	if (ret)
+		return ret;
+	d->ccu_base = (unsigned long)devm_ioremap_wc(dev, ccu_hw_base, 0x1000);
+	d->dmem_base = (unsigned long)devm_ioremap_wc(dev, CCU_DMEM_BASE,
+						     CCU_DMEM_SIZE);
+	d->pmem_base = (unsigned long)devm_ioremap_wc(dev, CCU_PMEM_BASE,
+						     CCU_PMEM_SIZE);
+	d->camsys_base = (unsigned long)devm_ioremap_wc(dev, CCU_CAMSYS_BASE,
+						       CCU_CAMSYS_SIZE);
+	d->n3d_a_base = (unsigned long)devm_ioremap_wc(dev, CCU_N3D_A_BASE,
+						      CCU_N3D_A_SIZE);
+	if (!d->ccu_base || !d->dmem_base || !d->pmem_base ||
+	    !d->camsys_base || !d->n3d_a_base)
+		return -ENOMEM;
+	for (i = 0; i < ARRAY_SIZE(clocks); i++) {
+		struct clk *clk = devm_clk_get(dev, clocks[i]);
+
+		if (IS_ERR(clk))
+			return PTR_ERR(clk);
+		if (!clk)
+			return -ENODEV;
+		ccu_clk_pwr_ctrl[i] = clk;
+	}
+	ret = of_property_read_u32_array(np, "interrupts", cells,
+					 ARRAY_SIZE(cells));
+	if (ret)
+		return ret;
+	ret = platform_get_irq(pdev, 0);
+	if (ret <= 0)
+		return ret ? ret : -ENODEV;
+	d->irq_num = ret;
+	return 0;
+}
+
+static void ccu_forget_platform(void)
+{
+	struct ccu_device_s *d = g_ccu_device;
+
+	d->ccu_base = d->dmem_base = d->pmem_base = 0;
+	d->camsys_base = d->n3d_a_base = 0;
+	d->irq_num = 0;
+	d->dev = NULL;
+	ccu_clk_pwr_ctrl[0] = NULL;
+	ccu_clk_pwr_ctrl[1] = NULL;
+	ccu_hw_base = 0;
+	ccu_class = NULL;
+}
+
+static int ccu_probe(struct platform_device *pdev)
+{
+	struct ccu_device_s *d = g_ccu_device;
+	struct device *node;
+	int ret;
+
+	if (!pdev->dev.of_node || strcmp(pdev->dev.of_node->name, "ccu"))
+		return -ENODEV;
+	mutex_lock(&d->dev_mutex);
+	if (d->dev) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	d->dev = &pdev->dev;
+	ret = ccu_prepare_platform(pdev);
+	if (ret)
+		goto forget;
+	init_waitqueue_head(&wait_queue_deque);
+	init_waitqueue_head(&wait_queue_enque);
+	ret = ccu_i2c_set_n3d_base(d->n3d_a_base);
+	if (ret)
+		goto forget;
+	ret = ccu_i2c_register_driver();
+	if (ret)
+		goto clear_n3d;
+	ret = ccu_init_hw(d);
+	if (ret)
+		goto drop_i2c;
+	ret = ccu_reg_chardev();
+	if (ret)
+		goto stop_hw;
+	ccu_class = class_create(THIS_MODULE, "ccudrv");
+	if (IS_ERR(ccu_class)) {
+		ret = PTR_ERR(ccu_class);
+		goto drop_cdev;
+	}
+	node = device_create(ccu_class, NULL, ccu_devt, NULL, CCU_DEV_NAME);
+	if (IS_ERR(node)) {
+		ret = PTR_ERR(node);
+		goto drop_class;
+	}
+	ccu_num_devs = 1;
+	ccu_live = ccu_chardev;
+	LOG_INF_MUST("ccu probe ready\n");
+	goto unlock;
+
+drop_class:
+	class_destroy(ccu_class);
+drop_cdev:
+	ccu_unreg_chardev();
+stop_hw:
+	ccu_uninit_hw(d);
+drop_i2c:
+	ccu_i2c_delete_driver();
+clear_n3d:
+	ccu_i2c_set_n3d_base(0);
+forget:
+	ccu_forget_platform();
+unlock:
+	mutex_unlock(&d->dev_mutex);
+	return ret;
+}
+
+static int ccu_remove(struct platform_device *pdev)
+{
+	struct ccu_device_s *d = g_ccu_device;
+
+	mutex_lock(&d->dev_mutex);
+	if (!ccu_num_devs || d->dev != &pdev->dev) {
+		mutex_unlock(&d->dev_mutex);
+		return 0;
+	}
+	ccu_live = NULL;
+	ccu_num_devs = 0;
+	mutex_unlock(&d->dev_mutex);
+	wait_event(ccu_last_close, !READ_ONCE(_user_count));
+	mutex_lock(&d->dev_mutex);
+	device_destroy(ccu_class, ccu_devt);
+	class_destroy(ccu_class);
+	ccu_unreg_chardev();
+	ccu_uninit_hw(d);
+	ccu_i2c_delete_driver();
+	ccu_i2c_set_n3d_base(0);
+	ccu_forget_platform();
+	mutex_unlock(&d->dev_mutex);
+	return 0;
+}
+#else
 static int ccu_probe(struct platform_device *pdev)
 {
 #ifdef CONFIG_OF
@@ -1360,6 +1550,7 @@ static int ccu_remove(struct platform_device *pDev)
 	/*  */
 	return 0;
 }
+#endif
 
 static int ccu_suspend(struct platform_device *pdev, pm_message_t mesg)
 {
@@ -1380,6 +1571,8 @@ static int __init CCU_INIT(void)
 	/*struct device_node *node = NULL;*/
 
 	g_ccu_device = kzalloc(sizeof(struct ccu_device_s), GFP_KERNEL);
+	if (!g_ccu_device)
+		return -ENOMEM;
 	/*g_ccu_device = dma_cache_coherent();*/
 
 	INIT_LIST_HEAD(&g_ccu_device->user_list);

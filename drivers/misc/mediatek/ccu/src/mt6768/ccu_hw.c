@@ -403,7 +403,7 @@ static int ccu_enque_cmd_loop(void *arg)
 		/* wait commands if there is no one in user's queue */
 		LOG_DBG("wait for ccu_dev->cmd_wait\n");
 		add_wait_queue(&ccu_dev->cmd_wait, &wait);
-		while (1) {
+		while (!kthread_should_stop()) {
 			if (!users_queue_is_empty()) {
 				LOG_DBG("awake & condition pass\n");
 				break;
@@ -414,6 +414,8 @@ static int ccu_enque_cmd_loop(void *arg)
 			LOG_DBG("awake for ccu_dev->cmd_wait\n");
 		}
 		remove_wait_queue(&ccu_dev->cmd_wait, &wait);
+		if (kthread_should_stop())
+			break;
 
 		ccu_lock_user_mutex();
 
@@ -473,6 +475,24 @@ static void ccu_ap_task_mgr_init(void)
 	mutex_init(&ap_task_manage.ApTaskMutex);
 }
 
+static DEFINE_SPINLOCK(ccu_time_lock);
+static bool ccu_time_live;
+
+static void ccu_time_gate(bool live)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ccu_time_lock, flags);
+	ccu_time_live = live;
+	spin_unlock_irqrestore(&ccu_time_lock, flags);
+}
+
+static void ccu_forget_hw(void)
+{
+	ccu_time_gate(false);
+	ccu_dev = NULL;
+	ccu_base = camsys_base = bin_base = dmem_base = pmem_base = 0;
+}
 int ccu_init_hw(struct ccu_device_s *device)
 {
 	int ret = 0, n;
@@ -516,10 +536,10 @@ int ccu_init_hw(struct ccu_device_s *device)
 		ccu_base, camsys_base, bin_base, pmem_base);
 
 
-	if (request_irq(device->irq_num, ccu_isr_handler,
-		IRQF_TRIGGER_NONE, "ccu", NULL)) {
+	ret = request_irq(device->irq_num, ccu_isr_handler,
+			  IRQF_TRIGGER_NONE, "ccu", NULL);
+	if (ret) {
 		LOG_ERR("fail to request ccu irq!\n");
-		ret = -ENODEV;
 		goto out;
 	}
 
@@ -528,6 +548,7 @@ int ccu_init_hw(struct ccu_device_s *device)
 	if (IS_ERR(enque_task)) {
 		ret = PTR_ERR(enque_task);
 		enque_task = NULL;
+		free_irq(device->irq_num, NULL);
 		goto out;
 	}
 
@@ -536,11 +557,17 @@ int ccu_init_hw(struct ccu_device_s *device)
 	_fast_cmd_ack = NULL;
 
 out:
+	if (ret)
+		ccu_forget_hw();
 	return ret;
 }
 
 int ccu_uninit_hw(struct ccu_device_s *device)
 {
+	ccu_time_gate(false);
+#ifdef CONFIG_MACH_MT6768
+	free_irq(device->irq_num, NULL);
+#endif
 	if (ccu_ion_client != NULL) {
 		mutex_lock(&ccu_i2c_mutex);
 		_ccu_deallocate_mva(&ccu_ion_client, &i2c_buffer_handle);
@@ -552,8 +579,12 @@ int ccu_uninit_hw(struct ccu_device_s *device)
 		enque_task = NULL;
 	}
 
-	flush_workqueue(ap_task_manage.ApTaskWorkQueue);
-	destroy_workqueue(ap_task_manage.ApTaskWorkQueue);
+	if (ap_task_manage.ApTaskWorkQueue) {
+		flush_workqueue(ap_task_manage.ApTaskWorkQueue);
+		destroy_workqueue(ap_task_manage.ApTaskWorkQueue);
+		ap_task_manage.ApTaskWorkQueue = NULL;
+	}
+	ccu_forget_hw();
 
 	return 0;
 }
@@ -681,6 +712,11 @@ int32_t ccu_get_current_fps(void)
 }
 
 
+/* dev_mutex serializes votes. Pause keeps one pair until restart or close. */
+static bool ccu_clock_held;
+/* A cold start needs a new image. A warm restart reuses loaded SRAM. */
+static int ccu_load_status = -EAGAIN;
+static int ccu_finish_powerdown(void);
 int ccu_power(struct ccu_power_s *power)
 {
 	int ret = 0;
@@ -691,7 +727,14 @@ int ccu_power(struct ccu_power_s *power)
 
 	if (power->bON == 1) {
 		/*CCU power on sequence*/
-		ccu_clock_enable();
+		ccu_time_gate(false);
+		if (!ccu_clock_held) {
+			ret = ccu_clock_enable();
+			if (ret)
+				return ret;
+			ccu_clock_held = true;
+		}
+		ccu_load_status = -EAGAIN;
 
 		/*0. Set CCU_A_RESET. CCU_HW_RST=1*/
 		/*TSF be affected.*/
@@ -732,8 +775,13 @@ int ccu_power(struct ccu_power_s *power)
 		/*CCU Power off*/
 		if (ccuInfo.IsCcuPoweredOn == 1)
 			ret = _ccu_powerdown();
+		else if (ccu_clock_held)
+			ret = ccu_finish_powerdown();
 	} else if (power->bON == 2) {
 		/*Restart CCU, no need to release CG*/
+		ccu_time_gate(false);
+		if (!ccu_clock_held)
+			return -ENODEV;
 
 		/*0. Set CCU_A_RESET. CCU_HW_RST=1*/
 		/*TSF be affected.*/
@@ -751,8 +799,13 @@ int ccu_power(struct ccu_power_s *power)
 
 		LOG_DBG("LogBuf_mva[0](0x%x)\n", power->workBuf.mva_log[0]);
 		LOG_DBG("LogBuf_mva[1](0x%x)\n", power->workBuf.mva_log[1]);
+		ccuInfo.IsI2cPoweredOn = 1;
+		ccuInfo.IsCcuPoweredOn = 1;
 	} else if (power->bON == 3) {
 		/*Pause CCU, but don't pullup CG*/
+		ccu_time_gate(false);
+		if (!ccu_clock_held || !ccuInfo.IsCcuPoweredOn)
+			return -ENODEV;
 
 		/*Check CCU halt status*/
 		while ((ccu_read_reg(ccu_base, CCU_STA_REG_SW_INIT_DONE) !=
@@ -780,11 +833,9 @@ int ccu_power(struct ccu_power_s *power)
 			mutex_unlock(&ccu_i2c_mutex);
 		}
 	} else if (power->bON == 4) {
-		/*CCU boot fail, just enable CG*/
-		if (ccuInfo.IsCcuPoweredOn == 1) {
-			ccu_clock_disable();
-			ccuInfo.IsCcuPoweredOn = 0;
-		}
+		/* No halt request on boot failure. Release the owned resources. */
+		if (ccu_clock_held)
+			ret = ccu_finish_powerdown();
 	} else {
 	}
 
@@ -796,6 +847,9 @@ int ccu_force_powerdown(void)
 {
 	int ret = 0;
 
+	ccu_time_gate(false);
+	if (ccu_clock_held && !ccuInfo.IsCcuPoweredOn)
+		return ccu_finish_powerdown();
 	if (ccuInfo.IsCcuPoweredOn == 1) {
 		LOG_WARN("CCU kernel drv released on CCU running, %s\n",
 			"try to force shutdown");
@@ -820,7 +874,8 @@ static int _ccu_powerdown(void)
 	int32_t timeout = 10;
 	int32_t dma_rst_timeout = 1000;
 	int32_t dma_rst_st = 0;
-	unsigned long flags;
+
+	ccu_time_gate(false);
 
 	g_ccu_sensor_current_fps = -1;
 
@@ -887,8 +942,18 @@ static int _ccu_powerdown(void)
 
 	/*Set CCU_A_RESET. CCU_HW_RST=1*/
 	ccu_write_reg_bit(ccu_base, RESET, CCU_HW_RST, 1);
+	return ccu_finish_powerdown();
+}
+
+static int ccu_finish_powerdown(void)
+{
+	unsigned long flags;
+
+	ccu_time_gate(false);
 	/*CCF*/
 	ccu_clock_disable();
+	ccu_clock_held = false;
+	ccu_load_status = -EAGAIN;
 
 	spin_lock_irqsave(&ccuInfo.SpinLockI2cPower, flags);
 	ccuInfo.IsI2cPowerDisabling = 1;
@@ -909,9 +974,10 @@ static int _ccu_powerdown(void)
 
 int ccu_load_bin(struct ccu_device_s *device)
 {
-	const struct firmware *firmware_p;
+	const struct firmware *firmware_p = NULL;
 	int ret = 0;
 
+	ccu_time_gate(false);
 	ret = request_firmware(&firmware_p, "lib3a.ccu", device->dev);
 	if (ret < 0) {
 		LOG_ERR("request_firmware failed: %d\n", ret);
@@ -922,6 +988,7 @@ int ccu_load_bin(struct ccu_device_s *device)
 	if (ret < 0)
 		LOG_ERR("load segments failed: %d\n", ret);
 EXIT:
+	ccu_load_status = ret < 0 ? ret : 0;
 	release_firmware(firmware_p);
 	return ret;
 }
@@ -1230,6 +1297,11 @@ int ccu_run(void)
 	struct ccu_mailbox_t *ccuMbPtr = NULL;
 	struct ccu_mailbox_t *apMbPtr = NULL;
 
+	ccu_time_gate(false);
+	if (!ccu_clock_held || !ccuInfo.IsCcuPoweredOn)
+		return -ENODEV;
+	if (ccu_load_status)
+		return ccu_load_status;
 	LOG_DBG("+:%s\n", __func__);
 
 	/*smp_inner_dcache_flush_all();*/
@@ -1322,6 +1394,8 @@ int ccu_run(void)
 
 	LOG_DBG("-:%s\n", __func__);
 
+	/* Both firmware acknowledgements are required before timestamp access. */
+	ccu_time_gate(true);
 	return 0;
 }
 
@@ -1391,6 +1465,9 @@ int ccu_flushLog(int argc, int *argv)
 
 int ccu_i2c_ctrl(unsigned char i2c_write_id, int transfer_len)
 {
+#if defined(CONFIG_MACH_MT6768) && defined(CONFIG_MTK_CCU)
+	return ccu_i2c_buf_mode_init(i2c_write_id, transfer_len);
+#else
 
 	LOG_DBG("+:%s\n", __func__);
 
@@ -1403,6 +1480,7 @@ int ccu_i2c_ctrl(unsigned char i2c_write_id, int transfer_len)
 	LOG_DBG("-:%s\n", __func__);
 
 	return 0;
+#endif
 }
 
 void ccu_set_sensor_info(int32_t sensorType,  struct ccu_sensor_info *info)
@@ -1520,6 +1598,14 @@ int ccu_query_power_status(void)
 
 void ccu_get_timestamp(uint32_t *low, uint32_t *high)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&ccu_time_lock, flags);
+	if (!ccu_time_live) {
+		*low = 0;
+		*high = 0;
+		goto out;
+	}
 	if (IS_KERNEL_32) {
 		LOG_DBG_MUST("ccu kernel 32 bits, return 0\n");
 		*low  = 0;
@@ -1529,4 +1615,6 @@ void ccu_get_timestamp(uint32_t *low, uint32_t *high)
 		*low  = ccu_read_reg(ccu_base, CCU_INFO04);
 		*high = ccu_read_reg(ccu_base, CCU_INFO05);
 	}
+out:
+	spin_unlock_irqrestore(&ccu_time_lock, flags);
 }
