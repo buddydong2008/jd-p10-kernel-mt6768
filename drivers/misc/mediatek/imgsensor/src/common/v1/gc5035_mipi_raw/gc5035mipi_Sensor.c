@@ -169,12 +169,107 @@ static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[5] = {
 		1280,  720, 0, 0, 1280,  720 }
 };
 
+#if defined(CONFIG_JD_P10_CAMERA_GC5035SUB) && \
+	defined(CONFIG_JD_P10_GC5035SUB_ORDER)
+#define JD_SUB_READ_ORDER
+#endif
+
+#ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
+#ifdef CONFIG_JD_P10_GC5035SUB_TIMING
+#define JD_SUB_I2C_KHZ 400
+extern int iReadRegI2CTiming(u8 *cmd, u16 n, u8 *data, u16 bytes,
+			     u16 id, u16 timing);
+extern int iWriteRegI2CTiming(u8 *cmd, u16 n, u16 id, u16 timing);
+#endif
+#endif
+
+#if defined(JD_SUB_READ_ORDER) && defined(CONFIG_JD_P10_GC5035SUB_SETUP)
+#define JD_SUB_CHECK_SETUP
+#ifdef CONFIG_JD_P10_GC5035SUB_MODE
+#include <linux/errno.h>
+#define JD_SUB_CHECK_MODE
+#ifdef CONFIG_JD_P10_GC5035SUB_STREAM
+#define JD_SUB_CHECK_STREAM
+#endif
+#endif
+
+/* Single legacy SUB only, serialized by the framework sensor mutex. */
+enum jd_sub_stage {
+	JD_SUB_IDLE,
+	JD_SUB_PAIR,
+	JD_SUB_SETUP,
+#ifdef JD_SUB_CHECK_MODE
+	JD_SUB_MODE,
+#ifdef JD_SUB_CHECK_STREAM
+	JD_SUB_STREAM,
+#endif
+#endif
+};
+static enum jd_sub_stage jd_sub_stage;
+static bool jd_sub_fault;
+static bool jd_sub_valid;
+
+static void jd_sub_forget(void)
+{
+	jd_sub_valid = false;
+	memset(&gc5035_otp_data, 0, sizeof(gc5035_otp_data));
+}
+
+static void jd_sub_begin(enum jd_sub_stage stage)
+{
+	jd_sub_fault = false;
+	jd_sub_stage = stage;
+}
+
+static bool jd_sub_end(void)
+{
+	bool ok = !jd_sub_fault;
+
+	if (jd_sub_stage == JD_SUB_SETUP) {
+		if (ok)
+			jd_sub_valid = true;
+		else
+			jd_sub_forget();
+	}
+	jd_sub_fault = false;
+	jd_sub_stage = JD_SUB_IDLE;
+	return ok;
+}
+#endif
+
 static kal_uint16 read_cmos_sensor(kal_uint32 addr)
 {
 	kal_uint16 get_byte = 0;
 	char pu_send_cmd[1] = { (char)(addr & 0xFF) };
 
+#ifdef JD_SUB_CHECK_SETUP
+	if (jd_sub_stage != JD_SUB_IDLE) {
+		int ret;
+		u16 id = imgsensor.i2c_write_id;
+
+		/* Complete both ID bytes before rejecting this attempt. */
+		if (jd_sub_fault && jd_sub_stage != JD_SUB_PAIR)
+			return 0;
+#ifdef JD_SUB_I2C_KHZ
+		ret = iReadRegI2CTiming((u8 *)pu_send_cmd, 1,
+			(u8 *)&get_byte, 1, id, JD_SUB_I2C_KHZ);
+#else
+		ret = iReadRegI2C((u8 *)pu_send_cmd, 1,
+			(u8 *)&get_byte, 1, id);
+#endif
+		if (ret) {
+			jd_sub_fault = true;
+			return 0;
+		}
+		return get_byte;
+	}
+#endif
+#ifdef JD_SUB_I2C_KHZ
+	iReadRegI2CTiming((u8 *)pu_send_cmd, 1, (u8 *)&get_byte, 1,
+			  imgsensor.i2c_write_id, JD_SUB_I2C_KHZ);
+#else
 	iReadRegI2C(pu_send_cmd, 1, (u8 *)&get_byte, 1, imgsensor.i2c_write_id);
+#endif
 
 	return get_byte;
 }
@@ -183,7 +278,30 @@ static void write_cmos_sensor(kal_uint32 addr, kal_uint32 para)
 {
 	char pu_send_cmd[2] = { (char)(addr & 0xFF), (char)(para & 0xFF) };
 
+#ifdef JD_SUB_CHECK_SETUP
+	if (jd_sub_stage != JD_SUB_IDLE) {
+		int ret;
+		u16 id = imgsensor.i2c_write_id;
+
+		if (jd_sub_fault)
+			return;
+#ifdef JD_SUB_I2C_KHZ
+		ret = iWriteRegI2CTiming((u8 *)pu_send_cmd, 2, id,
+					 JD_SUB_I2C_KHZ);
+#else
+		ret = iWriteRegI2C((u8 *)pu_send_cmd, 2, id);
+#endif
+		if (ret)
+			jd_sub_fault = true;
+		return;
+	}
+#endif
+#ifdef JD_SUB_I2C_KHZ
+	iWriteRegI2CTiming((u8 *)pu_send_cmd, 2, imgsensor.i2c_write_id,
+			   JD_SUB_I2C_KHZ);
+#else
 	iWriteRegI2C(pu_send_cmd, 2, imgsensor.i2c_write_id);
+#endif
 }
 
 static kal_uint8 gc5035_otp_read_byte(kal_uint16 addr)
@@ -236,11 +354,24 @@ static void gc5035_gcore_read_dpc(void)
 	}
 	case GC5035_OTP_FLAG_VALID: {
 		cam_pr_debug("dpc info is valid!\n");
+#ifdef JD_SUB_READ_ORDER
+		/* Each read sets the shared OTP address. Keep their order. */
+		{
+			kal_uint16 count;
+
+			count = gc5035_otp_read_byte(
+				GC5035_OTP_DPC_TOTAL_NUMBER_OFFSET);
+			count += gc5035_otp_read_byte(
+				GC5035_OTP_DPC_ERROR_NUMBER_OFFSET);
+			pDPC->total_num = count;
+		}
+#else
 		pDPC->total_num =
 			gc5035_otp_read_byte(GC5035_OTP_DPC_TOTAL_NUMBER_OFFSET)
 			+
 			gc5035_otp_read_byte(
 			GC5035_OTP_DPC_ERROR_NUMBER_OFFSET);
+#endif
 		pDPC->flag = GC5035_OTP_FLAG_VALID;
 		cam_pr_debug("total_num = %d\n", pDPC->total_num);
 		break;
@@ -705,6 +836,12 @@ static void gc5035_otp_function(void)
 
 	gc5035_otp_read_group(GC5035_OTP_ID_DATA_OFFSET,
 			&otp_id[0], GC5035_OTP_ID_SIZE);
+#ifdef JD_SUB_CHECK_SETUP
+	if (jd_sub_fault)
+		return;
+	if (!jd_sub_valid)
+		flag = 1;
+#endif
 	for (i = 0; i < GC5035_OTP_ID_SIZE; i++)
 		if (otp_id[i] != gc5035_otp_data.otp_id[i]) {
 			flag = 1;
@@ -719,6 +856,10 @@ static void gc5035_otp_function(void)
 		gc5035_otp_read_sensor_info();
 	}
 
+#ifdef JD_SUB_CHECK_SETUP
+	if (jd_sub_fault)
+		return;
+#endif
 	gc5035_otp_update();
 
 	write_cmos_sensor(0xfe, 0x02);
@@ -741,7 +882,23 @@ static void set_dummy(void)
 
 static kal_uint32 return_sensor_id(void)
 {
+#ifdef JD_SUB_CHECK_SETUP
+	kal_uint32 chip;
+
+	jd_sub_begin(JD_SUB_PAIR);
+	chip = read_cmos_sensor(0xf0);
+	chip = (chip << 8) | read_cmos_sensor(0xf1);
+	return jd_sub_end() ? chip : 0;
+#else
+#ifdef JD_SUB_READ_ORDER
+	kal_uint32 chip = read_cmos_sensor(0xf0);
+
+	chip = (chip << 8) | read_cmos_sensor(0xf1);
+	return chip;
+#else
 	return ((read_cmos_sensor(0xf0) << 8) | read_cmos_sensor(0xf1));
+#endif
+#endif
 }
 
 static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
@@ -1727,7 +1884,16 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 		do {
 			*sensor_id = return_sensor_id();
 			if (*sensor_id == imgsensor_info.sensor_id) {
+#ifdef JD_SUB_CHECK_SETUP
+				jd_sub_begin(JD_SUB_SETUP);
+#endif
 				gc5035_otp_identify();
+#ifdef JD_SUB_CHECK_SETUP
+				if (!jd_sub_end()) {
+					*sensor_id = ~0U;
+					return ERROR_SENSOR_CONNECT_FAIL;
+				}
+#endif
 				cam_pr_debug("i2c write id: 0x%x, sensor id: 0x%x\n",
 					imgsensor.i2c_write_id, *sensor_id);
 #ifdef CONFIG_JD_P10_CAMERA_GC5035SUB
@@ -1746,6 +1912,9 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 	cam_pr_debug("sensor_id: %d\n", *sensor_id);
 
 	if (*sensor_id != imgsensor_info.sensor_id) {
+#ifdef JD_SUB_CHECK_SETUP
+		jd_sub_forget();
+#endif
 		/*if Sensor ID is not correct, set *sensor_id to 0xFFFFFFFF*/
 		*sensor_id = 0xFFFFFFFF;
 		return ERROR_SENSOR_CONNECT_FAIL;
@@ -1783,13 +1952,27 @@ static kal_uint32 open(void)
 			break;
 		retry = 2;
 	}
+#ifdef JD_SUB_CHECK_SETUP
+	if (imgsensor_info.sensor_id != sensor_id)
+		jd_sub_forget();
+#endif
 	if (imgsensor_info.sensor_id != sensor_id)
 		return ERROR_SENSOR_CONNECT_FAIL;
 
 	/* initail sequence write in  */
+#ifdef JD_SUB_CHECK_SETUP
+	jd_sub_begin(JD_SUB_SETUP);
+#endif
 	sensor_init();
 
+#ifdef JD_SUB_CHECK_SETUP
+	if (!jd_sub_fault)
+		gc5035_otp_function();
+	if (!jd_sub_end())
+		return ERROR_SENSOR_CONNECT_FAIL;
+#else
 	gc5035_otp_function();
+#endif
 
 	spin_lock(&imgsensor_drv_lock);
 
@@ -2372,8 +2555,12 @@ static kal_uint32 feature_control(
 		set_video_mode(*feature_data);
 		break;
 	case SENSOR_FEATURE_CHECK_SENSOR_ID:
+#ifdef JD_SUB_CHECK_SETUP
+		return get_imgsensor_id(feature_return_para_32);
+#else
 		get_imgsensor_id(feature_return_para_32);
 		break;
+#endif
 	case SENSOR_FEATURE_SET_AUTO_FLICKER_MODE:
 		set_auto_flicker_mode((BOOL) * feature_data_16,
 			*(feature_data_16 + 1));
@@ -2529,12 +2716,80 @@ static kal_uint32 feature_control(
 	return ERROR_NONE;
 }
 
+#ifdef JD_SUB_CHECK_MODE
+static struct SENSOR_FUNCTION_STRUCT sensor_func;
+
+static kal_uint32 jd_sub_control(enum MSDK_SCENARIO_ID_ENUM scenario,
+		MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *window,
+		MSDK_SENSOR_CONFIG_STRUCT *config)
+{
+	struct imgsensor_struct saved;
+	kal_uint32 rc;
+
+	/* The framework holds its sensor mutex throughout this callback. */
+	spin_lock(&imgsensor_drv_lock);
+	saved = imgsensor;
+	spin_unlock(&imgsensor_drv_lock);
+
+	jd_sub_begin(JD_SUB_MODE);
+	rc = control(scenario, window, config);
+	if (jd_sub_end())
+		return rc;
+
+	/* Only software state is restored. Reissue the entire mode. */
+	spin_lock(&imgsensor_drv_lock);
+	imgsensor = saved;
+	sensor_func.ScenarioId = saved.current_scenario_id;
+	spin_unlock(&imgsensor_drv_lock);
+	return (kal_uint32)-EIO;
+}
+#endif
+
+#ifdef JD_SUB_CHECK_STREAM
+static kal_uint32 jd_sub_feature(MSDK_SENSOR_FEATURE_ENUM id,
+		UINT8 *data, UINT32 *len)
+{
+	struct imgsensor_struct saved;
+	kal_uint32 ratio, rc;
+
+	if (id != SENSOR_FEATURE_SET_STREAMING_SUSPEND &&
+	    id != SENSOR_FEATURE_SET_STREAMING_RESUME)
+		return feature_control(id, data, len);
+
+	/* One legacy SUB under the sensor mutex. Resume may set shutter. */
+	spin_lock(&imgsensor_drv_lock);
+	saved = imgsensor;
+	ratio = Dgain_ratio;
+	spin_unlock(&imgsensor_drv_lock);
+
+	jd_sub_begin(JD_SUB_STREAM);
+	rc = feature_control(id, data, len);
+	if (jd_sub_end())
+		return rc;
+
+	/* No I/O on unwind. Sensor state needs independent verification. */
+	spin_lock(&imgsensor_drv_lock);
+	imgsensor = saved;
+	Dgain_ratio = ratio;
+	spin_unlock(&imgsensor_drv_lock);
+	return (kal_uint32)-EIO;
+}
+#endif
+
 static struct SENSOR_FUNCTION_STRUCT sensor_func = {
 	open,
 	get_info,
 	get_resolution,
+#ifdef JD_SUB_CHECK_STREAM
+	jd_sub_feature,
+#else
 	feature_control,
+#endif
+#ifdef JD_SUB_CHECK_MODE
+	jd_sub_control,
+#else
 	control,
+#endif
 	close
 };
 

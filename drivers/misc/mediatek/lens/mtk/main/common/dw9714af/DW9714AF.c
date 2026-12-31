@@ -18,6 +18,13 @@
  *
  */
 
+#if defined(CONFIG_JD_P10_DW9714AF_PACKED) && defined(CONFIG_MACH_MT6768) && \
+	defined(CONFIG_MTK_LENS) && \
+	!defined(CONFIG_MTK_LENS_DW9714AF_SUPPORT) && \
+	!defined(CONFIG_MTK_LENS_DW9714AF_SUPPORT_MODULE)
+/* Build a separate MAIN instance using the MAIN header aliases. */
+#include "../../../sub/common/dw9714af/DW9714AF.c"
+#else
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/i2c.h>
@@ -359,3 +366,4 @@ void DW9714AF_SwitchToPowerDown(struct i2c_client *pstAF_I2Cclient, bool disable
 	s4AF_PowerDown(disable);/* disable = true Power down mode */
 	LOG_INF("DW9714AF sleep End\n");
 }
+#endif /* JD P10 packed MAIN transport */

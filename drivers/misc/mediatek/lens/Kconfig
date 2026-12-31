@@ -10,6 +10,16 @@ config MTK_LENS
 # LENS
 #
 
+config JD_P10_DW9714AF_PACKED
+	bool "JD P10 DW9714AF two-byte MAIN lens transport"
+	depends on MACH_MT6768 && MTK_LENS = y
+	depends on MTK_LENS_DW9714AF_SUPPORT = n
+	default n
+	help
+	  Use the two-byte lens format observed on the JD P10 stock
+	  kernel. This only changes MAIN when DW9714AF is selected.
+	  Keep off for other modules and unverified boards.
+
 config MTK_LENS_DUMMYLENS_SUPPORT
 	tristate "Dummy Lens Driver"
 	depends on MTK_LENS

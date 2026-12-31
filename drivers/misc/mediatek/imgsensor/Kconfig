@@ -29,4 +29,51 @@ config JD_P10_CAMERA_GC5035SUB
 	  The vendor list expects logical ID 0x5036 at index two. Leave off
 	  for other sensor lists or if the module has not been identified.
 
+config JD_P10_GC5035SUB_TIMING
+	bool "Request stock JD P10 GC5035SUB transfer speed"
+	depends on JD_P10_CAMERA_GC5035SUB
+	default n
+	help
+	  Request 400 kHz only for the optional JD P10 sub camera.
+	  Do not change the adapter default or any other client.
+	  Keep off until the installed module is identified.
+
+config JD_P10_GC5035SUB_ORDER
+	bool "Order ID and defect count reads for JD P10 GC5035SUB"
+	depends on JD_P10_CAMERA_GC5035SUB
+	default n
+	help
+	  Issue the two ID reads and the two OTP defect count reads
+	  in stock order independent of compiler operand evaluation.
+	  Does not enable a module, set bus speed or change error policy.
+
+config JD_P10_GC5035SUB_SETUP
+	bool "Propagate JD P10 GC5035SUB identification and setup errors"
+	depends on JD_P10_GC5035SUB_ORDER
+	default n
+	help
+	  Reject failed ID pairs and incomplete OTP or open sequences.
+	  Keep existing ID retries. Invalidate partial calibration and
+	  let the single-SUB framework handle failed selection or open.
+	  This changes stock error behavior. No mode or feature policy.
+
+config JD_P10_GC5035SUB_MODE
+	bool "Report JD P10 GC5035SUB mode programming errors"
+	depends on JD_P10_GC5035SUB_SETUP
+	default n
+	help
+	  Stop further mode writes after the first failure. Return a
+	  negative error to HalSensor and restore pre-control bookkeeping.
+	  Hardware may be partially programmed. Requires full reconfigure.
+	  Does not cover separate stream, gain or exposure requests.
+
+config JD_P10_GC5035SUB_STREAM
+	bool "Report JD P10 GC5035SUB stream command errors"
+	depends on JD_P10_GC5035SUB_MODE
+	default n
+	help
+	  Report I/O failures in explicit stream stop or resume. Keep the
+	  previous shutter bookkeeping on failure. Does not undo hardware
+	  writes. The stock configure caller ignores these two errors.
+
 source "drivers/misc/mediatek/imgsensor/src/Kconfig"
